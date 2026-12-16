@@ -19,8 +19,12 @@ test("payment, extension, Stop, expiry and reconnection", async ({ page }) => {
       console.log("chime");
       return start.call(this, when);
     };
-    document.addEventListener("transitionrun", (event) => {
-      if (event.propertyName === "transform") console.log("cable moved");
+    document.addEventListener("animationstart", (event) => {
+      if (event.animationName.includes("cableIn")) console.log("cable in");
+      if (event.animationName.includes("cableOut")) console.log("cable out");
+    });
+    document.addEventListener("animationend", (event) => {
+      if (event.animationName.includes("cableOut")) console.log("cable out complete");
     });
   });
 
@@ -29,49 +33,58 @@ test("payment, extension, Stop, expiry and reconnection", async ({ page }) => {
   const count = (event: string) => events.filter((value) => value === event).length;
   await page.goto("/");
   const card = page.getByRole("region", { name: "Simulated charging" });
-  const timer = card.getByRole("timer");
+  const overlay = page.getByRole("dialog", { name: "Simulated charging" });
+  const timer = overlay.getByRole("timer");
   const start = page.getByRole("button", { name: "Start", exact: true });
   await expect(card).toContainText("18%");
   await start.click();
   await expect(page.getByText("Payment pending")).toBeVisible();
   await page.clock.runFor(1999);
   await expect(card.getByRole("status")).toHaveText("Port Off");
-  await expect(timer).toHaveText("00:00");
+  await expect(overlay).toBeHidden();
   expect(count("audio enabled")).toBe(1);
   expect(count("chime")).toBe(0);
 
   await page.clock.runFor(1);
-  await expect(card.getByRole("status")).toHaveText("Port On");
+  await expect(overlay).toBeVisible();
   await expect(timer).toHaveText("01:00");
-  await expect.poll(() => count("cable moved")).toBe(1);
+  await expect(page.locator("dialog:modal")).toBeVisible();
+  await expect(overlay.locator("[tabindex='-1']")).toBeFocused();
+  await expect.poll(() => count("cable in")).toBe(1);
   expect(count("chime")).toBe(1);
+  await page.keyboard.press("Escape");
+  await expect(overlay).toBeVisible();
 
   await page.clock.fastForward(10_000);
-  await page.getByRole("button", { name: "Add 1 minute" }).click();
+  await overlay.getByRole("button", { name: "Add 1 minute" }).click();
   await expect(timer).toHaveText("00:50");
   await page.clock.runFor(2000);
   await expect(timer).toHaveText("01:48");
   expect(count("audio enabled")).toBe(2);
-  await page.getByRole("button", { name: "Stop" }).click();
-  await expect(card.getByRole("status")).toHaveText("Port On");
+  await overlay.getByRole("button", { name: "Stop" }).click();
+  await expect(overlay.getByRole("status")).toHaveText("Stopping at expiry");
+  await expect(overlay.getByRole("button", { name: "Add 1 minute" })).toBeDisabled();
   await page.clock.fastForward(17_999);
-  await expect(card).toContainText("18%");
+  await expect(overlay).toContainText("18%");
   await page.clock.runFor(1);
-  await expect(card).toContainText("19%");
+  await expect(overlay).toContainText("19%");
   await page.clock.fastForward(89_999);
   await expect(timer).toHaveText("00:01");
-  expect(count("cable moved")).toBe(1);
+  expect(count("cable in")).toBe(1);
   expect(count("chime")).toBe(1);
 
   await page.clock.runFor(1);
+  await expect(page.locator("dialog").getByRole("timer", { includeHidden: true })).toHaveText("00:00");
+  await expect(page.locator("dialog")).toContainText("22%");
+  await expect(overlay).toBeHidden();
+  expect(count("cable out")).toBe(1);
+  expect(count("cable out complete")).toBe(1);
   await expect(card.getByRole("status")).toHaveText("Port Off");
-  await expect(timer).toHaveText("00:00");
-  await expect.poll(() => count("cable moved")).toBe(2);
   await page.clock.fastForward(60_000);
   await expect(card).toContainText("22%");
   await start.click();
   await page.clock.runFor(2000);
-  await expect(card.getByRole("status")).toHaveText("Port On");
+  await expect(overlay).toBeVisible();
   expect(count("chime")).toBe(2);
 });
 
@@ -86,13 +99,14 @@ test("reads battery once, caps at 100% and works without audio", async ({ page }
   let reads = 0;
   page.on("console", (message) => { if (message.text() === "battery read") reads++; });
   await page.goto("/");
-  await expect(page.getByText("99%")).toBeVisible();
+  await expect(page.getByRole("region", { name: "Simulated charging" }).getByText("99%")).toBeVisible();
   await page.getByRole("button", { name: "Start", exact: true }).click();
   await page.clock.runFor(2000);
-  await expect(page.getByText("Port On")).toBeVisible();
+  await expect(page.getByRole("dialog")).toBeVisible();
   await page.clock.fastForward(60_000);
+  await expect(page.getByRole("dialog")).toBeHidden();
   await expect(page.getByText("Port Off")).toBeVisible();
-  await expect(page.getByText("100%")).toBeVisible();
+  await expect(page.getByRole("region", { name: "Simulated charging" }).getByText("100%")).toBeVisible();
   expect(reads).toBe(1);
 });
 
@@ -105,10 +119,11 @@ test("late wake-up accrues only paid time", async ({ page }) => {
   await page.goto("/");
   await page.getByRole("button", { name: "Start", exact: true }).click();
   await page.clock.runFor(2000);
-  await expect(page.getByText("Port On")).toBeVisible();
+  await expect(page.getByRole("dialog")).toBeVisible();
   await page.clock.fastForward(180_000);
+  await expect(page.getByRole("dialog")).toBeHidden();
   await expect(page.getByText("Port Off")).toBeVisible();
-  await expect(page.getByText("20%")).toBeVisible();
+  await expect(page.getByRole("region", { name: "Simulated charging" }).getByText("20%")).toBeVisible();
 });
 
 test("manual expiry and reset on a small screen with reduced motion", async ({ page }) => {
@@ -118,17 +133,38 @@ test("manual expiry and reset on a small screen with reduced motion", async ({ p
     Object.defineProperty(navigator, "getBattery", { value: async () => ({ level: 0.42 }) });
   });
   await page.goto("/");
-  await expect(page.getByText("42%")).toBeVisible();
+  await expect(page.getByRole("region", { name: "Simulated charging" }).getByText("42%")).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(360);
   await page.getByRole("button", { name: "3 min" }).click();
   await page.getByRole("button", { name: "Start", exact: true }).click();
   await page.clock.runFor(2000);
-  await expect(page.getByRole("timer")).toHaveText("03:00");
+  const overlay = page.getByRole("dialog");
+  await expect(overlay.getByRole("timer")).toHaveText("03:00");
+  expect(await overlay.boundingBox()).toEqual({ x: 0, y: 0, width: 360, height: 800 });
+  const cableSlot = await overlay.locator('[class*="cableSlot"]').boundingBox();
+  expect(cableSlot).not.toBeNull();
+  if (cableSlot) {
+    expect(cableSlot.x + cableSlot.width / 2).toBe(180);
+    expect(cableSlot.y + cableSlot.height).toBe(800);
+  }
   await page.clock.fastForward(35_000);
   await page.getByRole("button", { name: "Expire now" }).click();
   await page.clock.fastForward(60_000);
+  await expect(page.getByRole("dialog")).toBeHidden();
   await expect(page.getByText("Port Off")).toBeVisible();
-  await expect(page.getByText("43%")).toBeVisible();
+  await expect(page.getByRole("region", { name: "Simulated charging" }).getByText("43%")).toBeVisible();
   await page.getByRole("button", { name: "Reset" }).click();
-  await expect(page.getByText("42%")).toBeVisible();
+  await expect(page.getByRole("region", { name: "Simulated charging" }).getByText("42%")).toBeVisible();
 });
+
+for (const mode of ["Fixed-time", "Continuous"]) {
+  test(`${mode} shows Stop without a manual renewal button`, async ({ page }) => {
+    await page.goto("/");
+    await page.getByLabel("Charging mode").selectOption({ label: mode });
+    await page.getByRole("button", { name: "Start", exact: true }).click();
+    await page.clock.runFor(2000);
+    const overlay = page.getByRole("dialog");
+    await expect(overlay.getByRole("button", { name: "Stop" })).toBeVisible();
+    await expect(overlay.getByRole("button", { name: "Add 1 minute" })).toHaveCount(0);
+  });
+}

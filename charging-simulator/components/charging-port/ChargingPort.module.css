@@ -1,4 +1,4 @@
-.card, .card * { box-sizing: border-box; }
+.card, .card *, .overlay, .overlay * { box-sizing: border-box; }
 
 .card {
   --mint: #53f6bf;
@@ -14,27 +14,14 @@
   font-family: inherit;
 }
 
-.card[data-on="true"] { --light: var(--mint); }
-
-.card::before, .card::after {
+.card::before {
   content: "";
   position: absolute;
   inset: 0;
   z-index: -1;
-}
-
-.card::before {
   background: radial-gradient(#b6e4e630 1px, transparent 1px) center / 18px 18px;
   mask-image: linear-gradient(transparent 4%, black 40%, black 70%, transparent);
 }
-
-.card::after {
-  background: radial-gradient(ellipse at center, #0ad99261, transparent 67%);
-  opacity: 0;
-  transition: opacity .5s;
-}
-
-.card[data-on="true"]::after { opacity: 1; }
 
 .header {
   display: flex;
@@ -75,14 +62,6 @@
   background: var(--light);
   border-radius: 50%;
 }
-
-.card[data-on="true"] .status {
-  background: #38efa91c;
-  color: var(--mint);
-  box-shadow: inset 0 0 0 1px #38efa936;
-}
-
-.card[data-on="true"] .status::before { box-shadow: 0 0 8px var(--mint); }
 
 .scene {
   position: relative;
@@ -178,7 +157,6 @@
 
 .gauge circle + circle { stroke: var(--mint); }
 .bolt { width: 23px; height: 23px; fill: var(--light); }
-.card[data-on="true"] .gauge svg { filter: drop-shadow(0 0 6px #37efab70); }
 .gauge strong { font-size: 38px; line-height: 1; letter-spacing: -.05em; }
 .gauge strong span { font-size: 23px; margin-left: 2px; }
 .state { color: var(--light); font-size: 14px; font-weight: 600; margin-top: 12px; }
@@ -210,11 +188,8 @@
   width: 11px;
   background: linear-gradient(90deg, #829094, white 40%, #abb8bb);
   transform: translate(-50%, 32px);
-  transition: transform 420ms cubic-bezier(.2,.75,.25,1);
   filter: drop-shadow(0 5px 4px #0006);
 }
-
-.card[data-on="true"] .cable { transform: translate(-50%, 0); }
 
 .plug, .plug::before, .plug::after {
   position: absolute;
@@ -256,6 +231,187 @@
   .header { padding-top: 18px; }
 }
 
+:global(html):has(.overlay[open]) { overflow: hidden; }
+
+.overlay {
+  --mint: #53f6bf;
+  --light: var(--mint);
+  --action-bottom: max(24px, env(safe-area-inset-bottom));
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  max-height: none;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  overflow: hidden;
+  color: #f4fffd;
+  background: radial-gradient(ellipse at 50% 45%, #113c35, #101e24 64%, #0b1519);
+}
+
+.overlay[open] { display: grid; place-items: center; }
+
+.overlay::backdrop { background: #0b1519; }
+
+.overlay::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: radial-gradient(#9ef5dc38 1px, transparent 1px) center / 22px 22px;
+  mask-image: radial-gradient(ellipse at center, black, transparent 72%);
+}
+
+.overlayHeader {
+  position: absolute;
+  inset: max(18px, env(safe-area-inset-top)) 16px auto;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 12px;
+}
+
+.overlayLabel {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  border: 1px solid #b7e5d538;
+  border-radius: 24px;
+  background: #10262a;
+  color: #c2dfd9;
+  padding: 5px 13px;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.overlayLabel::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--light);
+}
+
+.overlay[data-on="false"] { --light: #a1b9bd; }
+
+.telemetry {
+  position: relative;
+  display: grid;
+  justify-items: center;
+  gap: clamp(8px, 3vh, 28px);
+  text-align: center;
+}
+
+.telemetry:focus { outline: none; }
+
+.overlay .gauge {
+  width: clamp(96px, min(54vw, 32vh), 248px);
+  height: auto;
+  aspect-ratio: 1;
+  gap: 8px;
+}
+
+.overlay .gauge svg:first-child { stroke-width: 2.5px; }
+.overlay .gauge circle + circle { filter: drop-shadow(0 0 3px #38f4b487); }
+.overlay .bolt { width: clamp(16px, 4vh, 32px); height: auto; }
+.overlay .gauge strong { font-size: clamp(28px, min(16vw, 8vh), 70px); }
+.overlay .gauge strong span { font-size: .52em; }
+
+.overlay .time {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  color: #b8d6d0;
+  font-size: 13px;
+}
+
+.overlay .time span { font-size: clamp(25px, 6vh, 52px); }
+
+.overlayStatus {
+  position: absolute;
+  inset: 100% 0 auto;
+  padding-top: 5px;
+  color: #b8d6d0;
+  font-size: 13px;
+}
+
+.overlayActions {
+  position: absolute;
+  inset: auto 0 var(--action-bottom);
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: clamp(48px, 16vw, 120px);
+  width: min(100% - 24px, 460px);
+  margin-inline: auto;
+}
+
+.overlayActions button {
+  display: inline-grid;
+  place-items: center;
+  min-height: 44px;
+  padding: 6px 8px;
+  border-radius: 10px;
+  border: 1px solid #a1c7c278;
+  background: #163031;
+  color: #f4fffd;
+  font-family: inherit;
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.overlayActions button:hover:enabled { background: #234744; }
+.overlayActions button:focus-visible { outline: 2px solid var(--mint); outline-offset: 3px; }
+.overlayActions button:disabled { opacity: .57; cursor: default; }
+
+.overlayActions .addMinute { border-color: transparent; color: #07281d; background: var(--mint); }
+.overlayActions .addMinute:hover:enabled { background: #83ffd4; }
+
+.cableSlot {
+  position: absolute;
+  bottom: 0;
+  left: 50%;
+  width: 44px;
+  height: calc(var(--action-bottom) + 58px);
+  transform: translateX(-50%);
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.cableSlot::before {
+  content: "";
+  display: block;
+  width: 34px;
+  height: 8px;
+  margin: 1px auto 0;
+  border-radius: 8px;
+  background: #060d0f;
+  box-shadow: 0 1px 0 #99b6b066, inset 0 1px 3px #000;
+}
+
+.overlayCable {
+  position: absolute;
+  top: 14px;
+  bottom: 0;
+  left: calc(50% - 5px);
+  width: 10px;
+  background: linear-gradient(90deg, #829094, white 40%, #abb8bb);
+  filter: drop-shadow(0 5px 4px #0006);
+}
+
+.overlay[data-on="true"] .overlayCable { animation: cableIn 420ms cubic-bezier(.2,.75,.25,1) both; }
+.overlay[data-on="false"] .overlayCable { animation: cableOut 320ms ease-in both; }
+
+@keyframes cableIn { from { transform: translateY(calc(100% + 14px)); } }
+@keyframes cableOut { to { transform: translateY(calc(100% + 14px)); } }
+
+@media (max-height: 440px) {
+  .telemetry { transform: translateY(-14px); }
+  .overlayStatus { padding-top: 2px; }
+}
+
 @media (prefers-reduced-motion: reduce) {
-  .card::after, .cable { transition: none; }
+  .overlay[data-on] .overlayCable { animation: none; }
 }
