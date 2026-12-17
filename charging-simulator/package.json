@@ -10,15 +10,16 @@
     "test": "playwright test"
   },
   "dependencies": {
+    "charging-app-api": "file:../charging-app-api",
     "next": "16.2.10",
     "react": "19.2.8",
     "react-dom": "19.2.8"
   },
   "devDependencies": {
-    "playwright": "1.64.1",
     "@types/node": "25.9.3",
     "@types/react": "19.2.18",
     "@types/react-dom": "19.2.3",
+    "playwright": "1.64.1",
     "typescript": "5.9.3"
   }
 }

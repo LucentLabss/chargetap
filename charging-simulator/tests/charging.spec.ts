@@ -1,4 +1,8 @@
-import { expect, test } from "playwright/test";
+import { expect, test, type Page } from "playwright/test";
+
+async function fundWalletWithCkb(page: Page) {
+  await page.getByRole("button", { name: "Add 500 CKB" }).click();
+}
 
 test.beforeEach(async ({ page }) => {
   await page.clock.install({ time: new Date("2026-01-01T12:00:00Z") });
@@ -32,6 +36,7 @@ test("payment, extension, Stop, expiry and reconnection", async ({ page }) => {
   page.on("console", (message) => events.push(message.text()));
   const count = (event: string) => events.filter((value) => value === event).length;
   await page.goto("/");
+  await fundWalletWithCkb(page);
   const card = page.getByRole("region", { name: "Simulated charging" });
   const overlay = page.getByRole("dialog", { name: "Simulated charging" });
   const timer = overlay.getByRole("timer");
@@ -99,6 +104,7 @@ test("reads battery once, caps at 100% and works without audio", async ({ page }
   let reads = 0;
   page.on("console", (message) => { if (message.text() === "battery read") reads++; });
   await page.goto("/");
+  await fundWalletWithCkb(page);
   await expect(page.getByRole("region", { name: "Simulated charging" }).getByText("99%")).toBeVisible();
   await page.getByRole("button", { name: "Start", exact: true }).click();
   await page.clock.runFor(2000);
@@ -117,6 +123,7 @@ test("late wake-up accrues only paid time", async ({ page }) => {
     } });
   });
   await page.goto("/");
+  await fundWalletWithCkb(page);
   await page.getByRole("button", { name: "Start", exact: true }).click();
   await page.clock.runFor(2000);
   await expect(page.getByRole("dialog")).toBeVisible();
@@ -133,6 +140,7 @@ test("manual expiry and reset on a small screen with reduced motion", async ({ p
     Object.defineProperty(navigator, "getBattery", { value: async () => ({ level: 0.42 }) });
   });
   await page.goto("/");
+  await fundWalletWithCkb(page);
   await expect(page.getByRole("region", { name: "Simulated charging" }).getByText("42%")).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(360);
   await page.getByRole("button", { name: "3 min" }).click();
@@ -160,6 +168,7 @@ test("manual expiry and reset on a small screen with reduced motion", async ({ p
 for (const mode of ["Fixed-time", "Continuous"]) {
   test(`${mode} shows Stop without a manual renewal button`, async ({ page }) => {
     await page.goto("/");
+    await fundWalletWithCkb(page);
     await page.getByLabel("Charging mode").selectOption({ label: mode });
     await page.getByRole("button", { name: "Start", exact: true }).click();
     await page.clock.runFor(2000);

@@ -7,6 +7,6 @@ export default defineConfig({
   webServer: {
     command: "npm run dev -- --port 3179",
     url: baseURL,
-    env: { NEXT_TELEMETRY_DISABLED: "1" },
+    env: { NEXT_TELEMETRY_DISABLED: "1", NEXT_DIST_DIR: ".next-test" },
   },
 });

@@ -1,7 +1,31 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useRef, useState } from "react";
 import { ChargingPort, type ChargingMode, type ChargingPortHandle } from "../components/charging-port/ChargingPort";
+import { WalletPanel } from "../components/wallet-panel/WalletPanel";
+import {
+  ACCEPTED_CHARGING_ASSETS,
+  CKB_ASSET,
+  findChargingAssetById,
+  formatAssetAmount,
+  quoteChargingSession,
+  type ChannelPhase,
+} from "charging-app-api/core";
+import { useChargingSession } from "../lib/wallet-session/useChargingSession";
+
+const PREVIEW_ACCOUNT_ID = "preview-account";
+
+const FUNDING_PRESETS: Record<string, readonly number[]> = {
+  ckb: [100, 500],
+  rusd: [10, 50],
+};
+
+const CHANNEL_PHASE_LABELS: Record<ChannelPhase, string> = {
+  none: "No channel open",
+  opening: "Opening",
+  ready: "Open",
+  closing: "Closing",
+};
 
 const modes: { value: ChargingMode; label: string }[] = [
   { value: "fixed-time", label: "Fixed-time" },
@@ -29,51 +53,35 @@ function Icon({ name }: { name: keyof typeof paths }) {
 
 export default function Preview() {
   const port = useRef<ChargingPortHandle>(null);
+  const {
+    snapshot, walletBalances, walletNode, integrationMode, canExpirePaidTimeNow, actions, walletActions,
+  } = useChargingSession(PREVIEW_ACCOUNT_ID);
   const [session, setSession] = useState(0);
   const [mode, setMode] = useState<ChargingMode>("tap-to-extend");
   const [minutes, setMinutes] = useState(1);
-  const [paidUntil, setPaidUntil] = useState<number | null>(null);
-  const [pending, setPending] = useState(false);
-  const [stopped, setStopped] = useState(false);
-  const [expired, setExpired] = useState(false);
-  const payment = useRef<number | undefined>(undefined);
+  const [assetId, setAssetId] = useState(CKB_ASSET.id);
 
-  useEffect(() => () => window.clearTimeout(payment.current), []);
-
-  useEffect(() => {
-    if (paidUntil === null) return;
-    const timeout = window.setTimeout(() => setExpired(true), paidUntil - Date.now());
-    return () => window.clearTimeout(timeout);
-  }, [paidUntil]);
-
-  function pay(duration: number) {
-    setStopped(false);
-    setPending(true);
-    payment.current = window.setTimeout(() => {
-      setPaidUntil(Math.max(Date.now(), paidUntil ?? 0) + duration * 60_000);
-      setExpired(false);
-      setPending(false);
-    }, 2000);
-  }
-
-  function stop() {
-    window.clearTimeout(payment.current);
-    setPending(false);
-    setStopped(true);
-  }
+  const asset = findChargingAssetById(assetId) ?? CKB_ASSET;
+  const quote = quoteChargingSession({ asset, mode, requestedMinutes: minutes });
+  const { paidUntilEpochMs: paidUntil, paymentPending: pending, stopped, paidTimeExpired: expired } = snapshot;
+  const active = paidUntil !== null && !expired;
+  const sessionInProgress = active || pending;
+  const walletBalance = walletBalances?.[asset.id];
+  const channelCoversCharge = snapshot.channelPhase === "ready"
+    && (snapshot.channelSpendableBalance ?? 0n) >= quote.initialCharge;
+  const refundableChannelFunds = snapshot.channelPhase === "ready"
+    ? (snapshot.channelSpendableBalance ?? 0n) + asset.channelReserve : 0n;
+  const canAffordSession = walletBalance === undefined || channelCoversCharge
+    || walletBalance + refundableChannelFunds >= quote.channelFundingAmount;
 
   function reset() {
-    window.clearTimeout(payment.current);
-    setPaidUntil(null);
-    setPending(false);
-    setStopped(false);
-    setExpired(false);
+    actions.reset();
     setMinutes(1);
     setMode("tap-to-extend");
+    setAssetId(CKB_ASSET.id);
     setSession((id) => id + 1);
   }
 
-  const active = paidUntil !== null && !expired;
   const status = pending ? "Payment pending" : expired ? "Time expired" :
     stopped ? "Stopped · using paid time" : active ? "Payment settled" : "Awaiting payment";
 
@@ -87,22 +95,36 @@ export default function Preview() {
       </header>
       <main className="wrap">
         <h1>Charging session</h1>
-        <p>Try the simulator with sample timestamps. No Fiber payments are sent.</p>
+        <p>{integrationMode === "simulated"
+          ? "Try the simulator with a simulated Fiber network. No real payments are sent."
+          : "Charging is paid through a Fiber payment channel with the merchant node."}</p>
+        <WalletPanel
+          accountLabel={PREVIEW_ACCOUNT_ID}
+          integrationMode={integrationMode}
+          assets={ACCEPTED_CHARGING_ASSETS}
+          balances={walletBalances}
+          fundingPresets={FUNDING_PRESETS}
+          onFund={walletActions.fund}
+          walletNode={walletNode}
+          onSaveNodeRpcUrl={walletActions.saveNodeRpcUrl}
+        />
         <div className="panels">
           <ChargingPort
             key={session}
             ref={port}
             paidUntil={paidUntil === null ? null : new Date(paidUntil).toISOString()}
             mode={mode}
-            onStop={stop}
-            onAddMinute={() => pay(1)}
+            onStop={actions.stopFutureCharges}
+            onAddMinute={() => void actions.extendByOneMinute()}
             stopped={stopped}
             renewalPending={pending}
           >
-            <button className="previewExpire" disabled={!active || pending}
-              onClick={() => { setPaidUntil(Date.now()); setExpired(true); }}>
-              <Icon name="skip" />Expire now
-            </button>
+            {canExpirePaidTimeNow && (
+              <button className="previewExpire" disabled={!active || pending}
+                onClick={() => void actions.expirePaidTimeNow()}>
+                <Icon name="skip" />Expire now
+              </button>
+            )}
           </ChargingPort>
           <section className="controls" aria-label="Preview controls">
             <div className="row">
@@ -111,12 +133,12 @@ export default function Preview() {
             </div>
             <label className="mode">
               Charging mode
-              <select value={mode} disabled={pending || active}
+              <select value={mode} disabled={sessionInProgress}
                 onChange={(event) => setMode(event.target.value as ChargingMode)}>
                 {modes.map(({ value, label }) => <option key={value} value={value}>{label}</option>)}
               </select>
             </label>
-            <fieldset disabled={pending || active}>
+            <fieldset disabled={sessionInProgress}>
               <legend>Starting time</legend>
               <div className="durations">
                 {[1, 3, 5].map((value) => (
@@ -125,14 +147,47 @@ export default function Preview() {
                 ))}
               </div>
             </fieldset>
-            <button className="start" disabled={active || pending}
-              onClick={() => { port.current?.enableAudio(); pay(minutes); }}>
+            <label className="mode">
+              Pay with
+              <select value={assetId} disabled={sessionInProgress}
+                onChange={(event) => setAssetId(event.target.value)}>
+                {ACCEPTED_CHARGING_ASSETS.map(({ id, displayName }) => <option key={id} value={id}>{displayName}</option>)}
+              </select>
+            </label>
+            <button className="start" disabled={sessionInProgress || !canAffordSession}
+              onClick={() => {
+                port.current?.enableAudio();
+                void actions.startSession({ mode, requestedMinutes: minutes, asset });
+              }}>
               <Icon name="bolt" />Start
             </button>
             <p className="hint">
-              <Icon name="clock" />Sample payments settle after 2 seconds.
+              <Icon name="clock" />
+              {integrationMode === "simulated" ? "Simulated payments settle after 2 seconds." : "Payments settle over Fiber."}
             </p>
+            {!canAffordSession && (
+              <p className="failure" data-testid="funding-needed">
+                Add funds to your wallet to start. This session needs a {formatAssetAmount(quote.channelFundingAmount, asset)} channel
+                deposit, and whatever is unused returns to your wallet when the channel closes.
+              </p>
+            )}
+            {snapshot.failureMessage && <p className="failure" role="alert">{snapshot.failureMessage}</p>}
             <div className="details">
+              <div className="row">
+                <span>Quote</span>
+                <strong>{formatAssetAmount(quote.initialCharge, asset)}</strong>
+              </div>
+              <div className="row">
+                <span>Channel deposit</span>
+                <strong>{formatAssetAmount(quote.channelFundingAmount, asset)}</strong>
+              </div>
+              <div className="row">
+                <span>Channel</span>
+                <strong>
+                  {CHANNEL_PHASE_LABELS[snapshot.channelPhase]}
+                  {snapshot.channelSpendableBalance !== null && ` · ${formatAssetAmount(snapshot.channelSpendableBalance, asset)} left`}
+                </strong>
+              </div>
               <div className="row">
                 <span>Session</span><strong role="status">{status}</strong>
               </div>

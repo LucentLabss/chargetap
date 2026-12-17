@@ -1,0 +1,57 @@
+.wallet {
+  padding: 26px 30px;
+  border-radius: 22px;
+  background: var(--surface);
+  box-shadow: 0 1px 2px #0000000a, 0 8px 28px #0000000d;
+  margin-bottom: 24px;
+}
+
+.header { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.header h2 { margin: 0; font-size: 21px; font-weight: 600; letter-spacing: -.02em; }
+
+.badge {
+  padding: 4px 10px;
+  border-radius: 980px;
+  background: #00000009;
+  color: var(--ink-secondary);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.caption { margin: 6px 0 22px; color: var(--ink-secondary); font-size: 14px; max-width: 640px; }
+
+.assets { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 14px; }
+
+.asset { display: grid; gap: 14px; padding: 18px; border-radius: 16px; background: var(--fill); }
+
+.balance { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; color: var(--ink-secondary); font-size: 14px; }
+.balance strong { color: var(--ink); font-size: 28px; font-weight: 600; letter-spacing: -.025em; font-variant-numeric: tabular-nums; }
+
+.presets { display: flex; flex-wrap: wrap; gap: 8px; }
+.presets button { min-height: 36px; padding: 0 14px; font-size: 14px; background: var(--surface); box-shadow: 0 0 0 .5px #0000001f; border-radius: 980px; }
+.presets button:enabled:hover { background: #fafafc; }
+
+.nodeForm { display: grid; gap: 12px; }
+.nodeForm label { display: grid; gap: 8px; font-size: 13px; font-weight: 500; color: var(--ink-secondary); }
+.nodeForm input {
+  min-height: 46px;
+  padding: 0 14px;
+  border: 0;
+  border-radius: 12px;
+  background: var(--fill);
+  color: var(--ink);
+  font: 400 15px var(--font);
+  min-width: 0;
+}
+.nodeForm input:focus-visible { outline: 4px solid #0071e340; outline-offset: 1px; }
+.nodeForm button { min-height: 42px; justify-self: start; padding: 0 20px; border-radius: 980px; background: var(--accent); color: white; }
+.nodeForm button:enabled:hover { background: var(--accent-hover); }
+.nodeForm button:disabled { background: #0071e333; color: #ffffffd9; }
+
+.nodeStatus { margin: 0; font-size: 13px; color: var(--ink-secondary); overflow-wrap: anywhere; }
+.nodeStatus[data-connection="connected"] { color: #248a3d; }
+.nodeStatus[data-connection="unreachable"] { color: #d70015; }
+
+@media (max-width: 520px) {
+  .wallet { padding: 18px; }
+}
