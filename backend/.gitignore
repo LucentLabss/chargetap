@@ -1,0 +1,7 @@
+# Ignore local dependencies, build artifacts, SQLite database files, and environment overrides.
+node_modules/
+dist/
+data/*.db
+data/*.db-wal
+data/*.db-shm
+.env
