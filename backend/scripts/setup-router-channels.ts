@@ -1,6 +1,7 @@
 /**
  * Connects the Router Fiber node to Booth A and Booth B over Docker LAN, opens public outbound channels, and prints backend/.env settings.
  */
+import { execFileSync } from "node:child_process";
 import process from "node:process";
 import { encodeAmountAsHex } from "../src/fiber/channel/amounts.ts";
 import { encodeCkbFullAddress } from "../src/fiber/channel/fundingAddress.ts";
@@ -24,7 +25,25 @@ const BOOTH_B_LAN_IP = process.env.BOOTH_B_LAN_IP || "172.28.0.12";
 const FUNDING_CKB = BigInt(process.env.ROUTER_CHANNEL_FUNDING_CKB || "150");
 const SHANNONS_PER_CKB = 100_000_000n;
 
-function extractPeerId(info: RouterNodeInfo): string | undefined {
+function extractPeerIdFromLogs(serviceName: string): string | undefined {
+  try {
+    const logs = execFileSync("docker", ["compose", "logs", serviceName], {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+    });
+    const matches = [...logs.matchAll(/PeerId\(([A-Za-z0-9]+)\)/g)];
+    return matches[matches.length - 1]?.[1];
+  } catch {
+    return undefined;
+  }
+}
+
+function resolvePeerId(
+  info: RouterNodeInfo,
+  envPeerId: string | undefined,
+  dockerService: string,
+): string | undefined {
+  if (envPeerId?.trim()) return envPeerId.trim();
   for (const addr of info.addresses ?? []) {
     const marker = "/p2p/";
     const idx = addr.lastIndexOf(marker);
@@ -32,24 +51,26 @@ function extractPeerId(info: RouterNodeInfo): string | undefined {
       return addr.slice(idx + marker.length);
     }
   }
-  return undefined;
+  return extractPeerIdFromLogs(dockerService);
 }
 
 async function ensurePeerAndChannel(options: {
   routerRpc: ReturnType<typeof createFiberJsonRpcClient>;
   boothName: string;
   boothInfo: RouterNodeInfo;
+  boothPeerId: string | undefined;
   lanIp: string;
   fundingShannons: bigint;
 }): Promise<void> {
-  const { routerRpc, boothName, boothInfo, lanIp, fundingShannons } = options;
+  const { routerRpc, boothName, boothInfo, boothPeerId, lanIp, fundingShannons } = options;
   const { peers } = await routerRpc.call<{ peers: RawPeer[] }>("list_peers");
   if (!peers.some((peer) => peer.pubkey === boothInfo.pubkey)) {
-    const peerId = extractPeerId(boothInfo) ?? boothInfo.pubkey;
-    const lanAddress = `/ip4/${lanIp}/tcp/8228/p2p/${peerId}`;
+    if (!boothPeerId) {
+      throw new Error(`Could not determine libp2p peer ID for ${boothName}; pass env override or check docker logs.`);
+    }
+    const lanAddress = `/ip4/${lanIp}/tcp/8228/p2p/${boothPeerId}`;
     console.log(`Connecting Router -> ${boothName} at ${lanAddress}...`);
     await routerRpc.call("connect_peer", {
-      pubkey: boothInfo.pubkey,
       address: lanAddress,
       save: true,
     });
@@ -74,19 +95,31 @@ async function ensurePeerAndChannel(options: {
   console.log(
     `Opening public channel Router -> ${boothName} (${(fundingShannons / SHANNONS_PER_CKB).toString()} CKB)...`,
   );
-  try {
-    const opened = await routerRpc.call<{ temporary_channel_id: string }>("open_channel", {
-      pubkey: boothInfo.pubkey,
-      funding_amount: encodeAmountAsHex(fundingShannons),
-      public: true,
-      one_way: false,
-    });
-    console.log(
-      `Channel open requested for ${boothName} (tempId=${opened.temporary_channel_id}). Wait ~30-60s for CKB confirmation.`,
-    );
-  } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    console.error(`Failed to open channel to ${boothName}: ${message}`);
+  const deadline = Date.now() + 20_000;
+  for (;;) {
+    try {
+      const opened = await routerRpc.call<{ temporary_channel_id: string }>("open_channel", {
+        pubkey: boothInfo.pubkey,
+        funding_amount: encodeAmountAsHex(fundingShannons),
+        public: true,
+        one_way: false,
+      });
+      console.log(
+        `Channel open requested for ${boothName} (tempId=${opened.temporary_channel_id}). Wait ~30-60s for CKB confirmation.`,
+      );
+      return;
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      if (
+        /waiting for peer to send Init|feature not found/i.test(message) &&
+        Date.now() < deadline
+      ) {
+        await new Promise((resolve) => setTimeout(resolve, 1_500));
+        continue;
+      }
+      console.error(`Failed to open channel to ${boothName}: ${message}`);
+      return;
+    }
   }
 }
 
@@ -101,14 +134,19 @@ async function main(): Promise<void> {
     boothBRpc.call<RouterNodeInfo>("node_info"),
   ]);
 
+  const routerPeerId = resolvePeerId(routerInfo, process.env.ROUTER_PEER_ID, "fiber-node");
+  const boothAPeerId = resolvePeerId(boothAInfo, process.env.BOOTH_A_PEER_ID, "fiber-booth-a");
+  const boothBPeerId = resolvePeerId(boothBInfo, process.env.BOOTH_B_PEER_ID, "fiber-booth-b");
+
   console.log("=== ChargeTap 3-Node Topology ===");
-  for (const [label, info] of [
-    ["Router ", routerInfo],
-    ["Booth A", boothAInfo],
-    ["Booth B", boothBInfo],
+  for (const [label, info, peerId] of [
+    ["Router ", routerInfo, routerPeerId],
+    ["Booth A", boothAInfo, boothAPeerId],
+    ["Booth B", boothBInfo, boothBPeerId],
   ] as const) {
     const addr = encodeCkbFullAddress(info.default_funding_lock_script, "ckt");
     console.log(`${label}: pubkey=${info.pubkey}`);
+    console.log(`         peerId=${peerId ?? "unknown"}`);
     console.log(`         fundingAddress=${addr}`);
   }
   console.log("");
@@ -118,6 +156,7 @@ async function main(): Promise<void> {
     routerRpc,
     boothName: "Booth A",
     boothInfo: boothAInfo,
+    boothPeerId: boothAPeerId,
     lanIp: BOOTH_A_LAN_IP,
     fundingShannons,
   });
@@ -125,13 +164,15 @@ async function main(): Promise<void> {
     routerRpc,
     boothName: "Booth B",
     boothInfo: boothBInfo,
+    boothPeerId: boothBPeerId,
     lanIp: BOOTH_B_LAN_IP,
     fundingShannons,
   });
 
-  const routerPeerId = extractPeerId(routerInfo) ?? "<router-peer-id>";
   console.log("\n=== Paste into backend/.env ===");
-  console.log(`FIBER_MERCHANT_P2P_ADDRESS=/ip4/127.0.0.1/tcp/8228/ws/p2p/${routerPeerId}`);
+  console.log(
+    `FIBER_MERCHANT_P2P_ADDRESS=/ip4/127.0.0.1/tcp/8228/ws/p2p/${routerPeerId ?? "<router-peer-id>"}`,
+  );
   console.log(`FIBER_MERCHANT_RPC_URL=${ROUTER_RPC_URL}`);
   console.log(`FIBER_BOOTH_A_RPC_URL=${BOOTH_A_RPC_URL}`);
   console.log(`FIBER_BOOTH_B_RPC_URL=${BOOTH_B_RPC_URL}`);
