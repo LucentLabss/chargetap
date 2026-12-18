@@ -1,63 +1,106 @@
 import { expect, test } from "playwright/test";
+import { FAKE_DEPOSIT_ADDRESS_PREFIX, installFiberFake } from "./support/installFiberFake";
 
-const START = { name: "Start", exact: true } as const;
+const SHANNONS_PER_CKB = 100_000_000n;
+const ckb = (wholeUnits: number) => (BigInt(wholeUnits) * SHANNONS_PER_CKB).toString();
 
 test.beforeEach(async ({ page }) => {
   await page.clock.install({ time: new Date("2026-01-01T12:00:00Z") });
   await page.clock.pauseAt(new Date("2026-01-01T12:01:00Z"));
-  await page.addInitScript(() => {
-    Object.defineProperty(navigator, "getBattery", { value: undefined });
+});
+
+test("the page is cross-origin isolated so the in-browser node can run", async ({ page }) => {
+  await installFiberFake(page);
+  await page.goto("/");
+  expect(await page.evaluate(() => window.crossOriginIsolated)).toBe(true);
+});
+
+test("the dashboard shows the balance, usage and an empty history for a new wallet", async ({ page }) => {
+  await installFiberFake(page, { ckbBalanceShannons: ckb(1234) });
+  await page.goto("/");
+  await expect(page.getByTestId("balance-total")).toHaveText("1,234.00");
+  await expect(page.getByRole("status").first()).toHaveText("Wallet online");
+  await expect(page.getByText("No charging sessions yet")).toBeVisible();
+  await expect(page.getByRole("link", { name: "Start charging" })).toHaveAttribute("href", "/charge");
+  await expect(page.getByRole("link", { name: "Add funds" })).toHaveAttribute("href", "/wallet");
+});
+
+test("the wallet screen shows balances, the deposit address and the funding history", async ({ page }) => {
+  await installFiberFake(page, {
+    ckbBalanceShannons: ckb(300),
+    rusdBalanceBaseUnits: ckb(25),
+    fundingTransactions: [
+      { hash: "0xaaaa1111bbbb2222", receivedShannons: ckb(400), timestampMs: Date.UTC(2026, 0, 1, 9, 30) },
+      { hash: "0xcccc3333dddd4444", receivedShannons: ckb(111), timestampMs: Date.UTC(2025, 11, 31, 20, 0), fromChannel: true },
+    ],
   });
+  await page.goto("/wallet");
+  await expect(page.getByRole("group", { name: "CKB wallet" })).toContainText("300.00");
+  await expect(page.getByRole("group", { name: "RUSD wallet" })).toContainText("25.00");
+  await expect(page.getByTestId("deposit-address")).toContainText(FAKE_DEPOSIT_ADDRESS_PREFIX);
+  await expect(page.getByRole("link", { name: "Get testnet CKB" })).toHaveAttribute("href", "https://faucet.nervos.org/");
+
+  const history = page.getByRole("region", { name: "Funding history" });
+  await expect(history.getByRole("listitem")).toHaveCount(2);
+  await expect(history.getByRole("listitem").first()).toContainText("Deposit");
+  await expect(history.getByRole("listitem").first()).toContainText("+400.00 CKB");
+  await expect(history.getByRole("listitem").nth(1)).toContainText("Channel refund");
+  await expect(history.getByRole("link", { name: "0xaaaa1111…" })).toHaveAttribute(
+    "href",
+    "https://testnet.explorer.nervos.org/transaction/0xaaaa1111bbbb2222",
+  );
 });
 
-test("a new wallet is empty and blocks charging until it is funded", async ({ page }) => {
-  await page.goto("/");
-  const ckbWallet = page.getByRole("group", { name: "CKB wallet" });
-  await expect(ckbWallet).toContainText("0.00");
-  await expect(page.getByRole("button", START)).toBeDisabled();
-  await expect(page.getByTestId("funding-needed")).toContainText("Add funds to your wallet to start");
-
-  await page.getByRole("button", { name: "Add 100 CKB" }).click();
-  await expect(ckbWallet).toContainText("100.00");
-  await expect(page.getByRole("button", START)).toBeDisabled();
-
-  await page.getByRole("button", { name: "Add 500 CKB" }).click();
-  await expect(ckbWallet).toContainText("600.00");
-  await expect(page.getByRole("button", START)).toBeEnabled();
-  await expect(page.getByTestId("funding-needed")).toHaveCount(0);
+test("a wallet with no deposits says so", async ({ page }) => {
+  await installFiberFake(page);
+  await page.goto("/wallet");
+  await expect(page.getByText("No deposits yet.")).toBeVisible();
 });
 
-test("funds each asset separately and keeps them after a reload", async ({ page }) => {
-  await page.goto("/");
-  await page.getByRole("button", { name: "Add 500 CKB" }).click();
-  await page.getByRole("button", { name: "Add 50 RUSD" }).click();
-  await page.reload();
-  await expect(page.getByRole("group", { name: "CKB wallet" })).toContainText("500.00");
-  await expect(page.getByRole("group", { name: "RUSD wallet" })).toContainText("50.00");
+test("starting a session without enough funds redirects to the wallet with the shortfall", async ({ page }) => {
+  await installFiberFake(page, { ckbBalanceShannons: ckb(50) });
+  await page.goto("/charge");
+  await expect(page.getByRole("button", { name: "Start", exact: true })).toBeEnabled();
+  await page.getByRole("button", { name: "Start", exact: true }).click();
+  await expect(page).toHaveURL(/\/wallet\?asset=ckb&shortfall=6100000000$/);
+  await expect(page.getByTestId("funding-notice")).toContainText("61.00 CKB more");
+  await expect(page.getByRole("group", { name: "CKB wallet" })).toContainText("50.00");
 });
 
-test("the deposit is taken from the wallet and the unused part returns when the channel closes", async ({ page }) => {
-  await page.goto("/");
-  await page.getByRole("button", { name: "Add 500 CKB" }).click();
-  const ckbWallet = page.getByRole("group", { name: "CKB wallet" });
-  await page.getByLabel("Charging mode").selectOption({ label: "Fixed-time" });
-  await expect(page.getByText("Channel deposit")).toBeVisible();
-
-  await page.getByRole("button", START).click();
+test("the deposit leaves the wallet, the session is recorded and the dashboard shows what was spent", async ({ page }) => {
+  await installFiberFake(page, { ckbBalanceShannons: ckb(500) });
+  await page.goto("/charge");
+  await page.getByRole("button", { name: "Start", exact: true }).click();
   await page.clock.runFor(2000);
   await expect(page.getByRole("dialog")).toBeVisible();
-  await expect(ckbWallet).toContainText("399.00");
+  await page.getByRole("dialog").getByRole("button", { name: "Stop" }).click();
+  await page.clock.runFor(10 * 60_000);
+  await expect(page.getByRole("dialog")).toBeHidden();
 
-  await page.clock.runFor(60_000 + 130_000);
-  await expect(ckbWallet).toContainText("499.00");
+  await page.getByRole("link", { name: "Wallet" }).click();
+  await page.clock.runFor(15_000);
+  await expect(page.getByRole("group", { name: "CKB wallet" })).toContainText("389.00");
+  await expect(page.getByRole("group", { name: "CKB wallet" })).toContainText("110.00 CKB in an open channel");
+
+  await page.getByRole("link", { name: "Home", exact: true }).click();
+  await expect(page.getByTestId("balance-total")).toHaveText("499.00");
+  const recent = page.getByRole("region", { name: "Recent charging" });
+  await expect(recent.getByRole("listitem")).toHaveCount(1);
+  await expect(recent.getByRole("listitem")).toContainText("Tap-to-extend · 1 min");
+  await expect(recent.getByRole("listitem")).toContainText("−1.00 CKB");
+  await expect(page.getByRole("region", { name: "Usage" })).toContainText("1 min");
 });
 
-test("a wallet that cannot cover the deposit of the chosen asset stays blocked", async ({ page }) => {
-  await page.goto("/");
-  await page.getByRole("button", { name: "Add 500 CKB" }).click();
-  await page.getByLabel("Pay with").selectOption({ label: "RUSD" });
-  await expect(page.getByRole("button", START)).toBeDisabled();
-  await expect(page.getByTestId("funding-needed")).toContainText("RUSD");
-  await page.getByRole("button", { name: "Add 50 RUSD" }).click();
-  await expect(page.getByRole("button", START)).toBeEnabled();
+test("the recovery key is hidden until asked for and a malformed key cannot be restored", async ({ page }) => {
+  await installFiberFake(page);
+  await page.goto("/settings/recovery");
+  await expect(page.getByTestId("recovery-key")).toHaveCount(0);
+  await page.getByRole("button", { name: "Show recovery key" }).click();
+  await expect(page.getByTestId("recovery-key")).toHaveText(/^[0-9a-f]{64}$/);
+  const restore = page.getByRole("button", { name: "Restore wallet" });
+  await expect(restore).toBeDisabled();
+  await page.getByLabel("Restore from a recovery key").fill("not a key");
+  await expect(restore).toBeDisabled();
+  await page.getByLabel("Restore from a recovery key").fill("ab".repeat(32));
+  await expect(restore).toBeEnabled();
 });

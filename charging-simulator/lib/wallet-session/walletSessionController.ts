@@ -7,9 +7,13 @@ import {
   type ChargingSessionView,
   type WalletAction,
   type WalletFiberGateway,
-} from "charging-app-api/core";
+} from "@fiber/wallet";
 
 export type ChargingSessionSnapshot = {
+  sessionId: string | null;
+  beneficiaryUsername: string | null;
+  paidMinutes: number;
+  totalCharged: bigint;
   paidUntilEpochMs: number | null;
   paymentPending: boolean;
   stopped: boolean;
@@ -30,6 +34,10 @@ export const DEFAULT_WALLET_SESSION_TIMING: WalletSessionTiming = {
 };
 
 export const INITIAL_CHARGING_SESSION_SNAPSHOT: ChargingSessionSnapshot = {
+  sessionId: null,
+  beneficiaryUsername: null,
+  paidMinutes: 0,
+  totalCharged: 0n,
   paidUntilEpochMs: null,
   paymentPending: false,
   stopped: false,
@@ -39,15 +47,10 @@ export const INITIAL_CHARGING_SESSION_SNAPSHOT: ChargingSessionSnapshot = {
   failureMessage: null,
 };
 
-export type PreviewControls = {
-  expirePaidTimeNow(sessionId: string): Promise<ChargingSessionView>;
-};
-
 export type WalletSessionController = {
-  startSession(request: { mode: ChargingMode; requestedMinutes: number; asset: ChargingAsset }): Promise<void>;
+  startSession(request: { mode: ChargingMode; requestedMinutes: number; asset: ChargingAsset; beneficiaryUsername?: string }): Promise<void>;
   extendByOneMinute(): Promise<void>;
   stopFutureCharges(): Promise<void>;
-  expirePaidTimeNow(): Promise<void>;
   reset(): void;
   dispose(): void;
 };
@@ -59,11 +62,10 @@ function describeFailure(failure: unknown): string {
 export function createWalletSessionController(dependencies: {
   chargingServiceApi: ChargingServiceApi;
   walletGateway: WalletFiberGateway;
-  previewControls?: PreviewControls;
   onSnapshotChange: (snapshot: ChargingSessionSnapshot) => void;
   timing?: Partial<WalletSessionTiming>;
 }): WalletSessionController {
-  const { chargingServiceApi, walletGateway, previewControls, onSnapshotChange } = dependencies;
+  const { chargingServiceApi, walletGateway, onSnapshotChange } = dependencies;
   const timing = { ...DEFAULT_WALLET_SESSION_TIMING, ...dependencies.timing };
 
   let generation = 0;
@@ -92,6 +94,10 @@ export function createWalletSessionController(dependencies: {
     const paidUntilEpochMs = view?.paidUntilEpochMs ?? null;
     const sessionBusy = startingSession || (view !== null && view.phase !== "idle");
     return {
+      sessionId: view?.sessionId ?? null,
+      beneficiaryUsername: view?.beneficiaryUsername ?? null,
+      paidMinutes: view?.paidMinutes ?? 0,
+      totalCharged: BigInt(view?.totalCharged ?? "0"),
       paidUntilEpochMs,
       paymentPending: sessionBusy && walletFailure === null && !(view?.failureMessage),
       stopped: stopRequested || (view?.stopped ?? false),
@@ -207,7 +213,7 @@ export function createWalletSessionController(dependencies: {
   }
 
   return {
-    async startSession({ mode, requestedMinutes, asset }) {
+    async startSession({ mode, requestedMinutes, asset, beneficiaryUsername }) {
       generation += 1;
       const startGeneration = generation;
       wakeUpPolling?.();
@@ -221,6 +227,7 @@ export function createWalletSessionController(dependencies: {
           mode,
           requestedMinutes,
           assetId: asset.id,
+          ...(beneficiaryUsername ? { beneficiaryUsername } : {}),
         });
         if (!isCurrent(startGeneration)) return;
         sessionId = view.sessionId;
@@ -265,12 +272,6 @@ export function createWalletSessionController(dependencies: {
         walletFailure = describeFailure(failure);
         publishSnapshot();
       }
-    },
-
-    async expirePaidTimeNow() {
-      const activeGeneration = generation;
-      if (sessionId === null || !previewControls) return;
-      applyView(await previewControls.expirePaidTimeNow(sessionId), activeGeneration);
     },
 
     reset() {

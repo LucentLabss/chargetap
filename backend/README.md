@@ -54,3 +54,15 @@ npm test
 - **Simulation Disclosure**: Ports report `simulated: true` (`PORT_SIMULATED=true`) when driven by the simulated port controller instead of physical hardware, and `fiberMode: "mock"` when running without live Fiber testnet nodes.
 
 See [API.md](API.md) for the full HTTP contract and `ChargingPort.tsx` integration guide.
+
+## Fiber Channel Charging (`/api/charging`)
+
+[src/fiber](src/fiber) also contains a wallet-funded charging flow. The user's own Fiber node opens a private one-way channel to the merchant node, the backend issues one invoice per minute on the merchant node, and the unused balance returns to the user when the idle channel is closed. It does not use SQLite or the payer node; sessions are in memory.
+
+- `src/fiber/channel`: Fiber JSON-RPC client, merchant and wallet node gateways, assets, quotes, CKB address encoding and on-chain balance reads. This folder has no Node-only imports, so the simulator reuses it in the browser.
+- `src/fiber/charging`: the charging service (sessions, `paidUntil`, renewals, idle close) and its wallet-action protocol.
+- `src/fiber/http`: the `/api/charging` routes, mounted by `src/http.ts` when `FIBER_MERCHANT_P2P_ADDRESS` is set.
+
+Routes (all require the placeholder `x-chargetap-account-id` header and use the standard `{ "error": { "code", "message" } }` error body): `POST /api/charging/sessions`, `GET /api/charging/sessions/:id`, `POST /api/charging/sessions/:id/extend`, `POST /api/charging/sessions/:id/stop`. A session response carries a `pendingAction` (`open-channel` or `pay-invoice`) that the user's wallet performs with its own node; the backend verifies the result on the merchant node. Without `FIBER_MERCHANT_P2P_ADDRESS` these routes answer `503 CHARGING_NOT_CONFIGURED`.
+
+The merchant node, tunnels, wallet funding and deployment steps are in the [repository README](../README.md#local-setup-and-test-guide); it also lists the log lines that identify each failure. `FIBER_LIVE_RPC_URL=http://127.0.0.1:8227 npm test` also runs `test/fiber/merchantNode.live.test.ts` against a real node.

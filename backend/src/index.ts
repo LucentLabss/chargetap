@@ -3,6 +3,8 @@
  */
 import { loadConfig } from "./config.ts";
 import { ChargeTapDatabase } from "./db.ts";
+import { createChargingApi } from "./fiber/http/chargingApi.ts";
+import { createMerchantChargingService } from "./fiber/chargingServiceFactory.ts";
 import { LiveFiberAdapter, type LiveFiberNodeEndpoint } from "./fiber/live.ts";
 import { MockFiberAdapter } from "./fiber/mock.ts";
 import type { FiberClient } from "./fiber/types.ts";
@@ -50,14 +52,19 @@ function main(): void {
     config,
   });
 
+  const chargingService = createMerchantChargingService(config, (failure) =>
+    console.error("[chargetap-backend] Background charging task failed:", failure),
+  );
+  const chargingApi = chargingService ? createChargingApi(chargingService) : null;
+
   service.startWorker();
-  const server = createHttpServer(service, config);
+  const server = createHttpServer(service, config, chargingApi);
 
   server.listen(config.port, config.host, () => {
     const address = server.address();
     const port = typeof address === "object" && address ? address.port : config.port;
     console.log(
-      `[chargetap-backend] listening on http://${config.host}:${port} (fiberMode=${config.fiberMode}, db=${config.dbPath})`,
+      `[chargetap-backend] listening on http://${config.host}:${port} (fiberMode=${config.fiberMode}, charging=${chargingService ? "enabled" : "disabled"}, db=${config.dbPath})`,
     );
   });
 
@@ -67,6 +74,7 @@ function main(): void {
     shuttingDown = true;
     console.log(`[chargetap-backend] received ${signal}, shutting down...`);
     await new Promise<void>((resolve) => server.close(() => resolve()));
+    chargingService?.dispose();
     await service.stopWorker();
     db.close();
     process.exit(0);

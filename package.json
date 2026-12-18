@@ -1,0 +1,11 @@
+{
+  "name": "chargetap",
+  "private": true,
+  "scripts": {
+    "fiber:start": "docker compose up -d fiber-node",
+    "fiber:stop": "docker compose stop fiber-node",
+    "fiber:logs": "docker compose logs -f fiber-node",
+    "fiber:status": "docker compose ps fiber-node",
+    "fiber:info": "curl -s -X POST http://127.0.0.1:8227 -H 'content-type: application/json' -d '{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"node_info\",\"params\":[]}'"
+  }
+}

@@ -3,7 +3,15 @@
  */
 import fs from "node:fs";
 import path from "node:path";
+import type { ChargingServiceTiming } from "./fiber/charging/chargingService.ts";
 import type { FiberMode, PortSeedConfig } from "./types.ts";
+
+export interface ChargingMerchantConfig {
+  rpcUrl: string;
+  rpcToken: string | undefined;
+  peerAddress: string;
+  timing: Partial<ChargingServiceTiming>;
+}
 
 export interface AppConfig {
   host: string;
@@ -24,6 +32,7 @@ export interface AppConfig {
   boostDurationMs: number;
   mockSettleDelayMs: number;
   mockFeeShannons: bigint;
+  chargingMerchant?: ChargingMerchantConfig | null;
 }
 
 function loadDotEnv(envPath: string): void {
@@ -152,6 +161,27 @@ function parsePorts(
   ];
 }
 
+function parseChargingMerchant(): ChargingMerchantConfig | null {
+  const peerAddress = process.env.FIBER_MERCHANT_P2P_ADDRESS?.trim();
+  if (!peerAddress) return null;
+  const timing: Partial<ChargingServiceTiming> = {};
+  if (process.env.CHARGING_IDLE_CHANNEL_CLOSE_DELAY_MS) {
+    timing.idleChannelCloseDelayMs = parseIntEnv("CHARGING_IDLE_CHANNEL_CLOSE_DELAY_MS", 0, 0);
+  }
+  if (process.env.CHARGING_CHANNEL_OPEN_TIMEOUT_MS) {
+    timing.channelOpenTimeoutMs = parseIntEnv("CHARGING_CHANNEL_OPEN_TIMEOUT_MS", 0, 1);
+  }
+  if (process.env.CHARGING_INVOICE_EXPIRY_SECONDS) {
+    timing.invoiceExpirySeconds = parseIntEnv("CHARGING_INVOICE_EXPIRY_SECONDS", 0, 10);
+  }
+  return {
+    rpcUrl: process.env.FIBER_MERCHANT_RPC_URL?.trim() || "http://127.0.0.1:8227",
+    rpcToken: process.env.FIBER_MERCHANT_RPC_TOKEN?.trim() || undefined,
+    peerAddress,
+    timing,
+  };
+}
+
 export function loadConfig(cwd = process.cwd()): AppConfig {
   loadDotEnv(path.join(cwd, ".env"));
 
@@ -196,5 +226,6 @@ export function loadConfig(cwd = process.cwd()): AppConfig {
     boostDurationMs: parseIntEnv("BOOST_DURATION_MS", 120_000, 1_000),
     mockSettleDelayMs: parseIntEnv("MOCK_SETTLE_DELAY_MS", 1_500, 0),
     mockFeeShannons: parseBigIntEnv("MOCK_FEE_SHANNONS", 10_000n),
+    chargingMerchant: parseChargingMerchant(),
   };
 }

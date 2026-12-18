@@ -6,3 +6,6 @@ test-results/
 playwright-report/
 .env.local
 .next-test/
+.next-test-production/
+.next-smoke/
+.next-smoke-prod/

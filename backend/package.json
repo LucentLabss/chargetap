@@ -11,11 +11,11 @@
     "build": "tsc",
     "start": "node dist/index.js",
     "typecheck": "tsc --noEmit",
-    "test": "node --experimental-strip-types --test test/*.test.ts",
+    "test": "node --experimental-strip-types --test test/*.test.ts test/fiber/*.test.ts",
     "smoke:live": "node --experimental-strip-types scripts/smoke-live.ts"
   },
   "devDependencies": {
-    "@types/node": "^22.15.0",
+    "@types/node": "^22.20.8",
     "typescript": "^5.9.3"
   }
 }

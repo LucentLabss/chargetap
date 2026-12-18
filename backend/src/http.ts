@@ -4,6 +4,7 @@
 import http from "node:http";
 import type { AppConfig } from "./config.ts";
 import type { ChargeTapService } from "./service.ts";
+import { ACCOUNT_ID_HEADER, CHARGING_API_PATH_PREFIX, type ChargingApi } from "./fiber/http/chargingApi.ts";
 import { AppError, type ChargingMode, type ErrorDto } from "./types.ts";
 
 const MAX_BODY_BYTES = 64 * 1024;
@@ -19,7 +20,7 @@ function writeJson(
     "content-type": "application/json; charset=utf-8",
     "access-control-allow-origin": corsOrigin,
     "access-control-allow-methods": "GET,POST,OPTIONS",
-    "access-control-allow-headers": "content-type",
+    "access-control-allow-headers": `content-type,${ACCOUNT_ID_HEADER}`,
     "cache-control": "no-store",
   });
   res.end(payload);
@@ -60,6 +61,7 @@ async function readJsonBody(req: http.IncomingMessage): Promise<Record<string, u
 export function createHttpServer(
   service: ChargeTapService,
   config: Pick<AppConfig, "corsOrigin">,
+  chargingApi: ChargingApi | null = null,
 ): http.Server {
   return http.createServer(async (req, res) => {
     try {
@@ -68,7 +70,7 @@ export function createHttpServer(
         res.writeHead(204, {
           "access-control-allow-origin": config.corsOrigin,
           "access-control-allow-methods": "GET,POST,OPTIONS",
-          "access-control-allow-headers": "content-type",
+          "access-control-allow-headers": `content-type,${ACCOUNT_ID_HEADER}`,
           "access-control-max-age": "86400",
         });
         res.end();
@@ -77,6 +79,23 @@ export function createHttpServer(
 
       const url = new URL(req.url ?? "/", "http://localhost");
       const pathname = url.pathname;
+
+      if (pathname.startsWith(`${CHARGING_API_PATH_PREFIX}/`)) {
+        if (!chargingApi) {
+          throw new AppError(503, "CHARGING_NOT_CONFIGURED", "Fiber charging is not configured on this server");
+        }
+        const accountHeader = req.headers[ACCOUNT_ID_HEADER];
+        const chargingResponse = await chargingApi.handle({
+          method,
+          pathname,
+          accountId: typeof accountHeader === "string" && accountHeader !== "" ? accountHeader : undefined,
+          readJsonBody: () => readJsonBody(req),
+        });
+        if (chargingResponse) {
+          writeJson(res, chargingResponse.statusCode, chargingResponse.body, config.corsOrigin);
+          return;
+        }
+      }
 
       if (method === "GET" && pathname === "/health") {
         const health = await service.health();

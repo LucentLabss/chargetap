@@ -1,10 +1,8 @@
-import { expect, test, type Page } from "playwright/test";
-
-async function fundWalletWithCkb(page: Page) {
-  await page.getByRole("button", { name: "Add 500 CKB" }).click();
-}
+import { expect, test } from "playwright/test";
+import { installFiberFake } from "./support/installFiberFake";
 
 test.beforeEach(async ({ page }) => {
+  await installFiberFake(page);
   await page.clock.install({ time: new Date("2026-01-01T12:00:00Z") });
   await page.clock.pauseAt(new Date("2026-01-01T12:01:00Z"));
 });
@@ -35,8 +33,7 @@ test("payment, extension, Stop, expiry and reconnection", async ({ page }) => {
   const events: string[] = [];
   page.on("console", (message) => events.push(message.text()));
   const count = (event: string) => events.filter((value) => value === event).length;
-  await page.goto("/");
-  await fundWalletWithCkb(page);
+  await page.goto("/charge");
   const card = page.getByRole("region", { name: "Simulated charging" });
   const overlay = page.getByRole("dialog", { name: "Simulated charging" });
   const timer = overlay.getByRole("timer");
@@ -103,8 +100,7 @@ test("reads battery once, caps at 100% and works without audio", async ({ page }
   });
   let reads = 0;
   page.on("console", (message) => { if (message.text() === "battery read") reads++; });
-  await page.goto("/");
-  await fundWalletWithCkb(page);
+  await page.goto("/charge");
   await expect(page.getByRole("region", { name: "Simulated charging" }).getByText("99%")).toBeVisible();
   await page.getByRole("button", { name: "Start", exact: true }).click();
   await page.clock.runFor(2000);
@@ -122,8 +118,7 @@ test("late wake-up accrues only paid time", async ({ page }) => {
       throw new Error("Battery access denied");
     } });
   });
-  await page.goto("/");
-  await fundWalletWithCkb(page);
+  await page.goto("/charge");
   await page.getByRole("button", { name: "Start", exact: true }).click();
   await page.clock.runFor(2000);
   await expect(page.getByRole("dialog")).toBeVisible();
@@ -133,14 +128,13 @@ test("late wake-up accrues only paid time", async ({ page }) => {
   await expect(page.getByRole("region", { name: "Simulated charging" }).getByText("20%")).toBeVisible();
 });
 
-test("manual expiry and reset on a small screen with reduced motion", async ({ page }) => {
+test("expiry and reset on a small screen with reduced motion", async ({ page }) => {
   await page.setViewportSize({ width: 360, height: 800 });
   await page.emulateMedia({ reducedMotion: "reduce" });
   await page.addInitScript(() => {
     Object.defineProperty(navigator, "getBattery", { value: async () => ({ level: 0.42 }) });
   });
-  await page.goto("/");
-  await fundWalletWithCkb(page);
+  await page.goto("/charge");
   await expect(page.getByRole("region", { name: "Simulated charging" }).getByText("42%")).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(360);
   await page.getByRole("button", { name: "3 min" }).click();
@@ -155,21 +149,19 @@ test("manual expiry and reset on a small screen with reduced motion", async ({ p
     expect(cableSlot.x + cableSlot.width / 2).toBe(180);
     expect(cableSlot.y + cableSlot.height).toBe(800);
   }
-  await page.clock.fastForward(35_000);
-  await page.getByRole("button", { name: "Expire now" }).click();
-  await page.clock.fastForward(60_000);
+  await page.clock.fastForward(180_000);
   await expect(page.getByRole("dialog")).toBeHidden();
   await expect(page.getByText("Port Off")).toBeVisible();
-  await expect(page.getByRole("region", { name: "Simulated charging" }).getByText("43%")).toBeVisible();
+  await expect(page.getByRole("region", { name: "Simulated charging" }).getByText("48%")).toBeVisible();
   await page.getByRole("button", { name: "Reset" }).click();
   await expect(page.getByRole("region", { name: "Simulated charging" }).getByText("42%")).toBeVisible();
 });
 
 for (const mode of ["Fixed-time", "Continuous"]) {
   test(`${mode} shows Stop without a manual renewal button`, async ({ page }) => {
-    await page.goto("/");
-    await fundWalletWithCkb(page);
-    await page.getByLabel("Charging mode").selectOption({ label: mode });
+    await page.goto("/charge");
+    await page.getByRole("button", { name: "Charging mode" }).click();
+    await page.getByRole("option", { name: mode }).click();
     await page.getByRole("button", { name: "Start", exact: true }).click();
     await page.clock.runFor(2000);
     const overlay = page.getByRole("dialog");

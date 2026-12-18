@@ -1,48 +1,52 @@
-# Charging port simulator
+# ChargeTap app
 
-This standalone Next.js preview drives the charging port from Fiber payment channels. By default it runs against a simulated Fiber network and sends no real payments. See [Fiber payments](#fiber-payments) to point it at a real node.
+An installable PWA for paying for phone charging by the minute with Fiber. The user's wallet is a Fiber node running **in their browser** (`@nervosnetwork/fiber-js`, WASM), so the funds stay in their custody and the wallet keeps working if our servers are down. Only charging sessions need the backend, because that is where the merchant node lives.
+
+## Screens
+
+- **Home** (`/`): total balance, usage, the latest charging sessions with a link to the full list at `/charge/history`, and buttons to start charging, add funds or pay for a friend.
+- **Charge** (`/charge`): pick a mode, duration and asset, then start. The browser node opens a channel to the merchant node and pays per minute while the simulated port shows the charging. If the wallet cannot cover the channel deposit, the app redirects to the Wallet screen with the shortfall. If a friend is paying for you, the port follows their session and a banner says so.
+- **Pay for a friend** (`/charge/friend`): lists your active friend sessions. **New** opens `/charge/friend/new`, where the username is checked against the server as you type (a check mark or a cross) and Start opens `/charge/friend/session`, which shows that session and lets you stop or add a minute. Your node pays the invoices and the friend's Charge screen turns their port on while paid time remains. A wallet runs one session at a time, so starting a friend session needs your own to be finished.
+- **Wallet** (`/wallet`): balances per asset, the deposit address, a testnet faucet link and the latest deposits, with all of them at `/wallet/history`.
+- **Settings** (`/settings`): username, passcode and wallet recovery (`/settings/recovery`).
+
+## Username and passcode
+
+- A username is claimed against the browser node's public key through `/api/charging/username` on the backend (persisted to `usernames.json` next to the database). There is no real authentication yet, so treat usernames as a testnet convenience.
+- A friend session is a normal session whose `beneficiaryUsername` is set. The sponsor's wallet performs every payment, and the beneficiary only reads `paidUntil` from `/api/charging/sponsored`, so they never see invoices.
+- The optional six-digit passcode (PBKDF2 hash in `localStorage`) locks the app on launch and after a minute in the background, and gates showing the recovery key. It stops someone with your unlocked phone, but it does not encrypt the wallet key in `localStorage`.
 
 ## Run locally
 
-From the repository root, use Node.js 20.9+ and npm. The simulator links the sibling `charging-app-api` package for its shared types and demo mode, so keep both directories side by side.
+Node.js 20.9+ and npm. The app imports the wallet-side Fiber code from [backend/src/fiber](../backend/src/fiber) through the `@fiber/*` alias, so keep both directories side by side.
 
 ```sh
 cd charging-simulator
 npm ci
+cp .env.example .env.local
 npm run dev
 ```
 
-Open [the preview](http://127.0.0.1:3000). Choose a mode, starting duration and asset, then tap **Start**. While the payment is pending the port stays Off. After two seconds the full-screen overlay opens, the cable slides in from the bottom centre and the browser plays one chime if audio is available.
+Start the backend and merchant node as described in the repository README. For a production-like run with the service worker, use `npm run build && npm run start`.
 
-In tap-to-extend mode, tap **Add 1 minute** while charging. After another two seconds the deadline advances by a minute without another chime or cable movement. **Stop** leaves the paid time intact. At zero the battery percentage freezes, the cable slides out and the session page returns. Use **Expire now** to test that sequence without waiting. **Reset** starts a fresh preview and discards the current session; an open channel stays open until the idle close.
+Poppins is loaded from Google Fonts, which needs a network connection the first time. The page must be cross-origin isolated because the WASM node needs `SharedArrayBuffer`. [next.config.ts](next.config.ts) sends `Cross-Origin-Opener-Policy: same-origin` and `Cross-Origin-Embedder-Policy: require-corp` on every route. Anything else that embeds cross-origin content must allow it.
+
+## The in-browser wallet
+
+- A 32-byte **recovery key** is created on first run and stored in `localStorage`. The node's keys and its database name derive from it, so the same key restores the same wallet on another device. **Anyone with the key controls the funds.** Back it up from the Wallet screen. It is stored unencrypted in this version.
+- The browser cannot open raw TCP, so it connects to peers over WebSocket. The merchant node must be reachable on a `/ws/` or `/wss/` multiaddr, and `FIBER_MERCHANT_P2P_ADDRESS` in the backend must be that address. Local development can use `/ip4/127.0.0.1/tcp/8228/ws/p2p/<node id>`. A deployed merchant needs a TLS proxy for `wss`.
+- Balances come from the public CKB RPC (`NEXT_PUBLIC_CKB_RPC_URL`, default testnet) and from the node's own channels.
+- The deposit address is the node's funding lock script as a CKB address (`ckt…` on testnet). Send testnet CKB to it, then wait for confirmation. Whatever a session does not use returns to the wallet when the backend closes the idle channel.
+
+## Install
+
+Open the app in Chrome, Edge or Safari and use the **Install** button in the header (or the browser's install option, or Share > Add to Home Screen on iOS). The service worker caches the app shell so it opens offline, and it only registers in production builds.
 
 ## Fiber payments
 
-Charging time is paid for from a Fiber payment channel between the user's wallet node and the merchant node. The merchant side lives in the [charging-app-api](../charging-app-api/README.md) server, and this app is its wallet client.
+The backend owns every decision that involves money or time: the quote, channel reuse, invoices, `paidUntil`, renewals, and the idle close with its refund. The wallet never reports success. The server's session carries a `pendingAction` (`open-channel` or `pay-invoice`), the browser node performs it, and the backend checks the outcome on the merchant node. Channel and payments travel over Fiber's peer-to-peer connection, not through the API.
 
-The server owns every decision that involves money or time: the quote, channel reuse, invoices, `paidUntil`, renewals, and the idle close with its refund. The wallet never reports success. The server's session carries a `pendingAction` (`open-channel` or `pay-invoice`), the wallet performs it with its own Fiber node, and the server checks the outcome on the merchant node. The channel and the payments travel over Fiber's peer-to-peer connection, not through the API. The API contract is in the server's README.
-
-[lib/wallet-session](lib/wallet-session) is the wallet side. [walletSessionController.ts](lib/wallet-session/walletSessionController.ts) starts a session, performs the actions the server asks for through a `WalletFiberGateway`, and polls until the payment settles. [useChargingSession.ts](lib/wallet-session/useChargingSession.ts) wraps it for React and [page.tsx](app/page.tsx) shows the usage.
-
-Each chargetap account has one wallet, kept in `localStorage` by [walletRepository.ts](lib/wallet-session/walletRepository.ts) until the backend provides storage. Implement `WalletRepository` against the backend to replace it. In node mode the wallet's `nodeRpcUrl` points at the user's own Fiber node, which holds the funds (CKB, or accepted UDTs such as RUSD).
-
-### Wallet panel
-
-The panel above the charging port is the user's wallet. Start stays disabled until the wallet can cover the quote's channel deposit, and the page says how much is needed. The deposit is locked in the channel when a session starts, and whatever is unused returns to the wallet when the channel closes after the idle period.
-
-In simulated mode the panel shows one row per accepted asset with buttons to add funds. In node mode funds live on the user's own Fiber node, so the panel asks for that node's RPC URL, saves it on the wallet and shows whether the node answers. The browser calls that RPC directly, so the node must allow requests from this page's origin (CORS).
-
-### Simulated and real nodes
-
-By default (`NEXT_PUBLIC_FIBER_MODE=simulated`) the browser runs the same charging service and a simulated Fiber network in memory, imported from `charging-app-api/core`. No server or node is needed. A new wallet is empty: use the wallet panel to add simulated CKB or RUSD, which is kept in this browser's `localStorage`.
-
-For real nodes:
-
-1. Start the merchant node and `charging-app-api` as described in the repository README.
-2. Copy [.env.example](.env.example) to `.env.local` and set `NEXT_PUBLIC_FIBER_MODE=node`. Set `CHARGING_APP_API_URL` if the API is not on `http://127.0.0.1:4000`.
-3. Give the wallet a `nodeRpcUrl` for the user's own Fiber node.
-
-The browser only calls `/api/charging`, which Next.js proxies to the server (see [next.config.ts](next.config.ts)). The account header it sends is a placeholder until the server gets real authentication.
+[lib/wallet-session](lib/wallet-session) is the session side, and [lib/fiber-node](lib/fiber-node) starts and exposes the browser node. The browser only calls `/api/charging`, which Next.js proxies to the backend (`CHARGING_API_URL`, default `http://127.0.0.1:4000`). The account id it sends is the node's public key, as a placeholder until the backend has real authentication.
 
 ## Integrate with the session screen
 
@@ -79,6 +83,8 @@ Import `useRef` from React and the named exports `ChargingPort` and `type Chargi
 
 ## Verify
 
-In this directory, run `npx playwright install chromium` once, then `npm test`.  On Linux, use `npx playwright install --with-deps chromium` if the browser needs system libraries. The tests start their own preview on port 3179 and use a controlled clock. They check overlay coverage, cable placement, animations, chimes, mode controls, battery timing, expiry, Stop and reduced motion. [tests/walletSessionController.spec.ts](tests/walletSessionController.spec.ts) checks the wallet controller. The service, gateways and HTTP routes are tested in `charging-app-api`.
+Run `npx playwright install chromium` once, then `npm test`. The `app` project starts a dev server on port 3179 and the `pwa` project builds and serves the production app on port 3180 to check the manifest, the service worker and offline loading. Tests use a controlled clock.
+
+[tests/support/installFiberFake.ts](tests/support/installFiberFake.ts) replaces the browser node, the charging API and the CKB RPC in the page, so these tests never load the WASM node or move money. [scripts/smoke-browser-node.mjs](scripts/smoke-browser-node.mjs) starts the real WASM node against a running production server (`SMOKE_BASE_URL`). The service, gateways and routes are tested in [backend](../backend) (`npm test`).
 
 Run `npm run typecheck` and `npm run build` for the TypeScript and production build checks.

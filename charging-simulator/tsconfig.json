@@ -21,7 +21,14 @@
         "name": "next"
       }
     ],
-    "allowJs": true
+    "allowJs": true,
+    "allowImportingTsExtensions": true,
+    "baseUrl": ".",
+    "paths": {
+      "@fiber/*": [
+        "../backend/src/fiber/*"
+      ]
+    }
   },
   "include": [
     "next-env.d.ts",
