@@ -43,6 +43,7 @@ export interface AppConfig {
   chargingMerchant?: ChargingMerchantConfig | null;
   chargingBooths?: ChargingBoothConfig[];
   enableLegacyPortsWorker?: boolean;
+  fiberWsProxyTarget?: string;
 }
 
 function loadDotEnv(envPath: string): void {
@@ -282,6 +283,7 @@ export function loadConfig(cwd = process.cwd()): AppConfig {
     "ENABLE_LEGACY_PORTS_WORKER",
     chargingMerchant === null,
   );
+  const fiberWsProxyTarget = process.env.FIBER_WS_PROXY_TARGET?.trim() || undefined;
 
   if (fiberMode === "live") {
     if (!payerRpcUrl) {
@@ -316,5 +318,6 @@ export function loadConfig(cwd = process.cwd()): AppConfig {
     chargingMerchant,
     ...(chargingBooths ? { chargingBooths } : {}),
     enableLegacyPortsWorker,
+    ...(fiberWsProxyTarget ? { fiberWsProxyTarget } : {}),
   };
 }

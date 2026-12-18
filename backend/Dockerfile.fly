@@ -1,0 +1,39 @@
+# Single-machine Fly.io image bundling all 3 Fiber testnet nodes (fnn) and the ChargeTap Node.js + SQLite backend.
+FROM nervos/fiber:0.10.1 AS fiber
+
+FROM node:22-bookworm-slim AS builder
+WORKDIR /app
+COPY package*.json ./
+RUN npm ci
+COPY tsconfig.json tsconfig.build.json ./
+COPY src ./src
+RUN npm run build && npm prune --omit=dev
+
+FROM node:22-bookworm-slim
+WORKDIR /app
+
+RUN apt-get update \
+  && apt-get install -y --no-install-recommends ca-certificates tini \
+  && rm -rf /var/lib/apt/lists/*
+
+COPY --from=fiber /usr/local/bin/fnn /usr/local/bin/fnn
+COPY --from=fiber /usr/local/bin/fnn-cli /usr/local/bin/fnn-cli
+COPY --from=fiber /usr/local/share/fiber/config/testnet/config.yml /usr/local/share/fiber/config/testnet/config.yml
+
+COPY package*.json ./
+COPY --from=builder /app/dist ./dist
+COPY src ./src
+COPY scripts/fly-entrypoint.mjs ./scripts/fly-entrypoint.mjs
+COPY scripts/setup-router-channels.ts ./scripts/setup-router-channels.ts
+
+RUN mkdir -p /data
+
+ENV HOST=0.0.0.0
+ENV PORT=4000
+ENV DB_PATH=/data/chargetap.db
+ENV FIBER_DATA_DIR=/data
+
+EXPOSE 4000 8228
+
+ENTRYPOINT ["/usr/bin/tini", "--"]
+CMD ["node", "/app/scripts/fly-entrypoint.mjs"]

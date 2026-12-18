@@ -2,6 +2,8 @@
  * Connects the Router Fiber node to Booth A and Booth B over Docker LAN, opens public outbound channels, and prints backend/.env settings.
  */
 import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
 import process from "node:process";
 import { encodeAmountAsHex } from "../src/fiber/channel/amounts.ts";
 import { encodeCkbFullAddress } from "../src/fiber/channel/fundingAddress.ts";
@@ -22,8 +24,22 @@ const BOOTH_A_RPC_URL = process.env.FIBER_BOOTH_A_RPC_URL || "http://127.0.0.1:8
 const BOOTH_B_RPC_URL = process.env.FIBER_BOOTH_B_RPC_URL || "http://127.0.0.1:8247";
 const BOOTH_A_LAN_IP = process.env.BOOTH_A_LAN_IP || "172.28.0.11";
 const BOOTH_B_LAN_IP = process.env.BOOTH_B_LAN_IP || "172.28.0.12";
+const BOOTH_A_P2P_PORT = process.env.BOOTH_A_P2P_PORT || "8228";
+const BOOTH_B_P2P_PORT = process.env.BOOTH_B_P2P_PORT || "8228";
+const FIBER_DATA_DIR = process.env.FIBER_DATA_DIR?.trim() || "";
 const FUNDING_CKB = BigInt(process.env.ROUTER_CHANNEL_FUNDING_CKB || "150");
 const SHANNONS_PER_CKB = 100_000_000n;
+
+function extractPeerIdFromFile(serviceName: string): string | undefined {
+  if (!FIBER_DATA_DIR) return undefined;
+  const peerFile = path.join(FIBER_DATA_DIR, serviceName, "peer_id");
+  try {
+    const content = fs.readFileSync(peerFile, "utf8").trim();
+    return content || undefined;
+  } catch {
+    return undefined;
+  }
+}
 
 function extractPeerIdFromLogs(serviceName: string): string | undefined {
   try {
@@ -51,7 +67,7 @@ function resolvePeerId(
       return addr.slice(idx + marker.length);
     }
   }
-  return extractPeerIdFromLogs(dockerService);
+  return extractPeerIdFromFile(dockerService) ?? extractPeerIdFromLogs(dockerService);
 }
 
 async function ensurePeerAndChannel(options: {
@@ -60,15 +76,16 @@ async function ensurePeerAndChannel(options: {
   boothInfo: RouterNodeInfo;
   boothPeerId: string | undefined;
   lanIp: string;
+  p2pPort: string;
   fundingShannons: bigint;
 }): Promise<void> {
-  const { routerRpc, boothName, boothInfo, boothPeerId, lanIp, fundingShannons } = options;
+  const { routerRpc, boothName, boothInfo, boothPeerId, lanIp, p2pPort, fundingShannons } = options;
   const { peers } = await routerRpc.call<{ peers: RawPeer[] }>("list_peers");
   if (!peers.some((peer) => peer.pubkey === boothInfo.pubkey)) {
     if (!boothPeerId) {
       throw new Error(`Could not determine libp2p peer ID for ${boothName}; pass env override or check docker logs.`);
     }
-    const lanAddress = `/ip4/${lanIp}/tcp/8228/p2p/${boothPeerId}`;
+    const lanAddress = `/ip4/${lanIp}/tcp/${p2pPort}/p2p/${boothPeerId}`;
     console.log(`Connecting Router -> ${boothName} at ${lanAddress}...`);
     await routerRpc.call("connect_peer", {
       address: lanAddress,
@@ -158,6 +175,7 @@ async function main(): Promise<void> {
     boothInfo: boothAInfo,
     boothPeerId: boothAPeerId,
     lanIp: BOOTH_A_LAN_IP,
+    p2pPort: BOOTH_A_P2P_PORT,
     fundingShannons,
   });
   await ensurePeerAndChannel({
@@ -166,6 +184,7 @@ async function main(): Promise<void> {
     boothInfo: boothBInfo,
     boothPeerId: boothBPeerId,
     lanIp: BOOTH_B_LAN_IP,
+    p2pPort: BOOTH_B_P2P_PORT,
     fundingShannons,
   });
 

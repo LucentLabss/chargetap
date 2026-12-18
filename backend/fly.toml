@@ -1,0 +1,58 @@
+# Single-machine Fly.io configuration running the ChargeTap SQLite backend and all 3 Fiber nodes on one 1 GB Machine.
+app = "chargetap-backend"
+primary_region = "fra"
+
+[build]
+  dockerfile = "Dockerfile.fly"
+
+[deploy]
+  strategy = "immediate"
+
+[mounts]
+  source = "chargetap_data"
+  destination = "/data"
+
+[[vm]]
+  size = "shared-cpu-1x"
+  memory = "1gb"
+
+[env]
+  HOST = "0.0.0.0"
+  PORT = "4000"
+  CORS_ORIGIN = "*"
+  DB_PATH = "/data/chargetap.db"
+  FIBER_DATA_DIR = "/data"
+  RUST_LOG = "info"
+  FIBER_CURRENCY = "Fibt"
+  FIBER_PUBLIC_WSS_PORT = "443"
+  FIBER_WS_PROXY_TARGET = "127.0.0.1:8228"
+  FIBER_BOOTH_A_LABEL = "Booth A · Main Campus"
+  FIBER_BOOTH_B_LABEL = "Booth B · Bus Terminal"
+  BOOTH_A_LAN_IP = "127.0.0.1"
+  BOOTH_B_LAN_IP = "127.0.0.1"
+  BOOTH_A_P2P_PORT = "8238"
+  BOOTH_B_P2P_PORT = "8248"
+
+# ChargeTap REST API (HTTPS) + Router Fiber P2P (WSS) on port 443 -> 4000
+[[services]]
+  protocol = "tcp"
+  internal_port = 4000
+  auto_stop_machines = "off"
+  auto_start_machines = true
+  min_machines_running = 1
+
+  [[services.ports]]
+    port = 80
+    handlers = ["http"]
+    force_https = true
+
+  [[services.ports]]
+    port = 443
+    handlers = ["tls", "http"]
+
+  [[services.http_checks]]
+    interval = "30s"
+    timeout = "5s"
+    grace_period = "45s"
+    method = "get"
+    path = "/health"

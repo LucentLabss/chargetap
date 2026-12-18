@@ -2,6 +2,8 @@
  * Node HTTP server exposing ChargeTap's REST endpoints (/health, /api/ports, /api/sessions) with CORS and JSON error handling.
  */
 import http from "node:http";
+import net from "node:net";
+import type { Duplex } from "node:stream";
 import type { AppConfig } from "./config.ts";
 import type { ChargeTapService } from "./service.ts";
 import { ACCOUNT_ID_HEADER, CHARGING_API_PATH_PREFIX, type ChargingApi } from "./fiber/http/chargingApi.ts";
@@ -58,12 +60,59 @@ async function readJsonBody(req: http.IncomingMessage): Promise<Record<string, u
   return parsed as Record<string, unknown>;
 }
 
+function parseProxyTarget(target: string): { host: string; port: number } {
+  const lastColon = target.lastIndexOf(":");
+  if (lastColon <= 0) {
+    throw new Error(`Invalid fiberWsProxyTarget '${target}'; expected host:port`);
+  }
+  const host = target.slice(0, lastColon);
+  const port = Number(target.slice(lastColon + 1));
+  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    throw new Error(`Invalid port in fiberWsProxyTarget '${target}'`);
+  }
+  return { host, port };
+}
+
+function attachWebSocketUpgradeProxy(server: http.Server, target: string): void {
+  const { host, port } = parseProxyTarget(target);
+  server.on("upgrade", (req: http.IncomingMessage, clientSocket: Duplex, head: Buffer) => {
+    const upstream = net.connect(port, host);
+    const cleanup = () => {
+      if (!clientSocket.destroyed) clientSocket.destroy();
+      if (!upstream.destroyed) upstream.destroy();
+    };
+
+    upstream.on("error", cleanup);
+    clientSocket.on("error", cleanup);
+    upstream.on("close", cleanup);
+    clientSocket.on("close", cleanup);
+
+    upstream.once("connect", () => {
+      const lines = [`${req.method ?? "GET"} ${req.url ?? "/"} HTTP/${req.httpVersion}`];
+      for (let i = 0; i < req.rawHeaders.length; i += 2) {
+        const name = req.rawHeaders[i];
+        const value = req.rawHeaders[i + 1] ?? "";
+        if (name) {
+          lines.push(`${name}: ${value}`);
+        }
+      }
+      lines.push("", "");
+      upstream.write(lines.join("\r\n"));
+      if (head.length > 0) {
+        upstream.write(head);
+      }
+      clientSocket.pipe(upstream);
+      upstream.pipe(clientSocket);
+    });
+  });
+}
+
 export function createHttpServer(
   service: ChargeTapService,
-  config: Pick<AppConfig, "corsOrigin">,
+  config: Pick<AppConfig, "corsOrigin" | "fiberWsProxyTarget">,
   chargingApi: ChargingApi | null = null,
 ): http.Server {
-  return http.createServer(async (req, res) => {
+  const server = http.createServer(async (req, res) => {
     try {
       const method = req.method ?? "GET";
       if (method === "OPTIONS") {
@@ -226,4 +275,10 @@ export function createHttpServer(
       writeJson(res, 500, body, config.corsOrigin);
     }
   });
+
+  if (config.fiberWsProxyTarget) {
+    attachWebSocketUpgradeProxy(server, config.fiberWsProxyTarget);
+  }
+
+  return server;
 }

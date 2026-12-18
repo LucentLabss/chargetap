@@ -2,7 +2,9 @@
  * Tests 3-node Router + Booth A + Booth B multi-hop charging, public booth listing, multi-node health checks, config parsing, and routing fee headroom.
  */
 import assert from "node:assert/strict";
+import crypto from "node:crypto";
 import fs from "node:fs";
+import http from "node:http";
 import type { AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
@@ -457,5 +459,64 @@ test("loadConfig parses Option B booth RPC URLs without altering chargingMerchan
     ]);
   } finally {
     fs.rmSync(emptyDir, { recursive: true, force: true });
+  }
+});
+
+test("createHttpServer proxies WebSocket upgrade requests to fiberWsProxyTarget", async () => {
+  const upstreamSockets = new Set<import("node:stream").Duplex>();
+  const upstream = http.createServer();
+  upstream.on("upgrade", (req, socket) => {
+    upstreamSockets.add(socket);
+    socket.on("close", () => upstreamSockets.delete(socket));
+    const key = req.headers["sec-websocket-key"];
+    assert.equal(typeof key, "string");
+    const accept = crypto
+      .createHash("sha1")
+      .update(`${key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`)
+      .digest("base64");
+    socket.write(
+      [
+        "HTTP/1.1 101 Switching Protocols",
+        "Upgrade: websocket",
+        "Connection: Upgrade",
+        `Sec-WebSocket-Accept: ${accept}`,
+        "",
+        "",
+      ].join("\r\n"),
+    );
+    // Send an unmasked RFC 6455 text frame ("pong") back through the proxy.
+    socket.write(Buffer.from([0x81, 0x04, ...Buffer.from("pong")]));
+  });
+  await new Promise<void>((r) => upstream.listen(0, "127.0.0.1", r));
+  const upstreamPort = (upstream.address() as AddressInfo).port;
+
+  const proxyServer = createHttpServer({} as never, {
+    corsOrigin: "*",
+    fiberWsProxyTarget: `127.0.0.1:${upstreamPort}`,
+  });
+  await new Promise<void>((r) => proxyServer.listen(0, "127.0.0.1", r));
+  const proxyPort = (proxyServer.address() as AddressInfo).port;
+
+  try {
+    const ws = new WebSocket(`ws://127.0.0.1:${proxyPort}/`);
+    const received = await new Promise<string>((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error("WebSocket proxy timed out")), 3_000);
+      ws.onmessage = (event) => {
+        clearTimeout(timer);
+        resolve(String(event.data));
+      };
+      ws.onerror = () => {
+        clearTimeout(timer);
+        reject(new Error("WebSocket proxy error"));
+      };
+    });
+    assert.equal(received, "pong");
+    ws.close();
+  } finally {
+    for (const socket of upstreamSockets) socket.destroy();
+    proxyServer.closeAllConnections();
+    upstream.closeAllConnections();
+    await new Promise<void>((r) => proxyServer.close(() => r()));
+    await new Promise<void>((r) => upstream.close(() => r()));
   }
 });
