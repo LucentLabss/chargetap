@@ -4,7 +4,8 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import { clearPasscode, hasPasscode, setPasscode, verifyPasscode } from "../../lib/app-lock/passcode";
 import { LockScreen } from "./LockScreen";
 
-const RELOCK_AFTER_HIDDEN_MS = 5 * 60_000;
+export const AUTO_LOCK_MINUTES = 5;
+const RELOCK_AFTER_HIDDEN_MS = AUTO_LOCK_MINUTES * 60_000;
 const MAX_ATTEMPTS_BEFORE_COOLDOWN = 5;
 const COOLDOWN_MS = 30_000;
 
@@ -26,7 +27,6 @@ export function AppLockGate({ children }: { children: ReactNode }) {
   const [passcodeEnabled, setPasscodeEnabled] = useState(false);
   const [cooldownUntil, setCooldownUntil] = useState(0);
   const failedAttempts = useRef(0);
-  const hiddenAt = useRef<number | null>(null);
 
   useEffect(() => {
     const enabled = hasPasscode(window.localStorage);
@@ -36,13 +36,14 @@ export function AppLockGate({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     if (!passcodeEnabled) return;
+    let hiddenAt = document.visibilityState === "hidden" ? Date.now() : null;
     function handleVisibility() {
       if (document.visibilityState === "hidden") {
-        hiddenAt.current = Date.now();
+        hiddenAt ??= Date.now();
         return;
       }
-      if (hiddenAt.current !== null && Date.now() - hiddenAt.current >= RELOCK_AFTER_HIDDEN_MS) setGate("locked");
-      hiddenAt.current = null;
+      if (hiddenAt !== null && Date.now() - hiddenAt >= RELOCK_AFTER_HIDDEN_MS) setGate("locked");
+      hiddenAt = null;
     }
     document.addEventListener("visibilitychange", handleVisibility);
     return () => document.removeEventListener("visibilitychange", handleVisibility);

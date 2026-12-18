@@ -3,6 +3,7 @@ import type { ChargingMode, MerchantIdentity } from "../channel/types.ts";
 export type SessionPhase = "preparing" | "awaiting-payment" | "idle";
 
 export type ChannelPhase = "none" | "opening" | "ready" | "closing";
+export type StopSessionReason = "battery-full";
 
 export type WalletAction =
   | {
@@ -39,6 +40,7 @@ export type ChargingSessionView = {
   beneficiaryUsername: string | null;
   mode: ChargingMode;
   assetId: string;
+  requestedMinutes?: number;
   phase: SessionPhase;
   paidUntilEpochMs: number | null;
   paidMinutes: number;
@@ -55,6 +57,7 @@ export type StartSessionRequest = {
   walletNodePublicKey: string;
   mode: ChargingMode;
   requestedMinutes: number;
+  batteryMinutes?: number;
   assetId: string;
   boothId?: string;
   beneficiaryUsername?: string;
@@ -66,6 +69,9 @@ export type SponsoredSessionView = {
   boothLabel: string;
   sponsorUsername: string | null;
   mode: ChargingMode;
+  requestedMinutes?: number;
+  paidMinutes?: number;
+  startedAtEpochMs?: number | null;
   paidUntilEpochMs: number | null;
   stopped: boolean;
 };
@@ -87,5 +93,5 @@ export type ChargingServiceApi = {
   startSession(request: StartSessionRequest): Promise<ChargingSessionView>;
   readSession(sessionId: string): Promise<ChargingSessionView>;
   extendSession(sessionId: string): Promise<ChargingSessionView>;
-  stopSession(sessionId: string): Promise<ChargingSessionView>;
+  stopSession(sessionId: string, reason?: StopSessionReason): Promise<ChargingSessionView>;
 };

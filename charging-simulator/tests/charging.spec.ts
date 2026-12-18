@@ -82,6 +82,10 @@ test("payment, extension, Stop, expiry and reconnection", async ({ page }) => {
   expect(count("cable out")).toBe(1);
   expect(count("cable out complete")).toBe(1);
   await expect(card.getByRole("status")).toHaveText("Port Off");
+  const receipt = page.locator("summary").filter({ hasText: "Receipt (2)" });
+  await receipt.press("Enter");
+  await expect(page.getByText("Fiber payment hash")).toBeVisible();
+  await expect(page.getByText(/^0xinvoice-\d+$/)).toBeVisible();
   await page.clock.fastForward(60_000);
   await expect(card).toContainText("22%");
   await start.click();
@@ -159,14 +163,35 @@ test("expiry and reset on a small screen with reduced motion", async ({ page }) 
 
 for (const mode of ["Fixed-time", "Continuous"]) {
   test(`${mode} shows Stop without a manual renewal button`, async ({ page }) => {
+    await page.addInitScript(() => {
+      Object.defineProperty(navigator, "getBattery", { value: async () => ({ level: 0.5 }) });
+    });
     await page.goto("/charge");
     await page.getByRole("button", { name: "Charging mode" }).click();
     await page.getByRole("option", { name: mode }).click();
+    await expect(page.getByText("Starting time")).toHaveCount(0);
+    if (mode === "Fixed-time") {
+      const duration = page.getByRole("spinbutton", { name: "Charging duration (minutes)" });
+      await duration.fill("0");
+      await expect(page.getByRole("button", { name: "Start", exact: true })).toBeDisabled();
+      await duration.fill("61");
+      await expect(page.getByRole("button", { name: "Start", exact: true })).toBeDisabled();
+      await duration.fill("8");
+    } else {
+      await expect(page.getByRole("spinbutton")).toHaveCount(0);
+    }
     await page.getByRole("button", { name: "Start", exact: true }).click();
     await page.clock.runFor(2000);
     const overlay = page.getByRole("dialog");
     await expect(overlay.getByRole("button", { name: "Stop" })).toBeVisible();
     await expect(overlay.getByRole("button", { name: "Add 1 minute" })).toHaveCount(0);
+    if (mode === "Fixed-time") {
+      const remaining = overlay.getByRole("timer", { name: "Session time remaining" });
+      await expect(remaining).toHaveText("08:00");
+      await page.clock.runFor(61_000);
+      await expect(remaining).toHaveText("06:59");
+      await expect(overlay.getByRole("timer", { name: "Current paid minute" })).toHaveText("00:59");
+    }
   });
 }
 
@@ -180,4 +205,51 @@ test("the starting time is a slider capped at 60 minutes and Continuous hides it
   await page.getByRole("option", { name: "Continuous" }).click();
   await expect(slider).toHaveCount(0);
   await expect(page.getByText("Quote · 1 min")).toBeVisible();
+});
+
+test("fixed-time stops and ends billing at full battery before the chosen duration", async ({ page }) => {
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, "getBattery", { value: async () => ({ level: 0.99 }) });
+  });
+  await page.goto("/charge");
+  await page.getByRole("button", { name: "Charging mode" }).click();
+  await page.getByRole("option", { name: "Fixed-time" }).click();
+  await page.getByRole("spinbutton", { name: "Charging duration (minutes)" }).fill("8");
+  await page.getByRole("button", { name: "Start", exact: true }).click();
+  await page.clock.runFor(2000);
+  const overlay = page.getByRole("dialog");
+  await expect(overlay.getByRole("timer", { name: "Current paid minute" })).toHaveText("01:00");
+  await expect(overlay.getByRole("timer", { name: "Session time remaining" })).toHaveText("08:00");
+  await page.clock.runFor(30_000);
+  await expect(overlay).toBeHidden();
+  await expect(page.getByRole("region", { name: "Simulated charging" })).toContainText("100%");
+  await page.clock.fastForward(120_000);
+  await expect(page.getByRole("region", { name: "Session controls" })).toContainText("Battery full");
+  await expect(page.getByText("Receipt (2)", { exact: true })).toHaveCount(0);
+});
+
+test("continuous renews across the first minute and stops on demand", async ({ page }) => {
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, "getBattery", { value: async () => ({ level: 0.5 }) });
+  });
+  await page.goto("/charge");
+  await page.getByRole("button", { name: "Charging mode" }).click();
+  await page.getByRole("option", { name: "Continuous" }).click();
+  await page.getByRole("button", { name: "Start", exact: true }).click();
+  await page.clock.runFor(2000);
+  const overlay = page.getByRole("dialog");
+  const minute = overlay.getByRole("timer", { name: "Current paid minute" });
+  const elapsed = overlay.getByRole("timer", { name: "Elapsed time" });
+  await expect(minute).toHaveText("01:00");
+  await expect(elapsed).toHaveText("00:00");
+  await page.clock.runFor(50_000);
+  await expect(minute).toHaveText("00:10");
+  await expect(elapsed).toHaveText("00:50");
+  await page.clock.runFor(11_000);
+  await expect(minute).toHaveText("00:59");
+  await expect(elapsed).toHaveText("01:01");
+  await overlay.getByRole("button", { name: "Stop" }).click();
+  await expect(overlay).toBeHidden();
+  await expect(page.getByRole("region", { name: "Session controls" })).toContainText("Charging stopped");
+  await expect(page.getByText("Receipt (2)", { exact: true })).toBeVisible();
 });

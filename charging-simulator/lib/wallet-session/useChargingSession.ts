@@ -46,7 +46,7 @@ export function useChargingSessionController(): UseChargingSessionResult {
     () => ({
       startSession: async (request) => controllerRef.current?.startSession(request),
       extendByOneMinute: async () => controllerRef.current?.extendByOneMinute(),
-      stopFutureCharges: async () => controllerRef.current?.stopFutureCharges(),
+      stopFutureCharges: async (reason) => controllerRef.current?.stopFutureCharges(reason),
       reset: () => controllerRef.current?.reset(),
     }),
     [],

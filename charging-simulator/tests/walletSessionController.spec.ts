@@ -25,7 +25,7 @@ function createWalletHarness(options: { serviceClockOffsetMs?: number; walletCkb
     startSession: (request) => service.startSession(ACCOUNT_ID, request),
     readSession: (sessionId) => service.readSession(ACCOUNT_ID, sessionId),
     extendSession: (sessionId) => service.extendSession(ACCOUNT_ID, sessionId),
-    stopSession: (sessionId) => service.stopSession(ACCOUNT_ID, sessionId),
+    stopSession: (sessionId, reason) => service.stopSession(ACCOUNT_ID, sessionId, reason),
   };
   let latest: ChargingSessionSnapshot = INITIAL_CHARGING_SESSION_SNAPSHOT;
   const controller = createWalletSessionController({
@@ -82,6 +82,7 @@ test("keeps renewing a continuous session until it is stopped", async () => {
   await waitUntil((current) => (current.paidUntilEpochMs ?? 0) >= firstPaidUntil + ONE_MINUTE_MS);
   await controller.stopFutureCharges();
   expect(snapshot().stopped).toBe(true);
+  expect(snapshot().paidTimeExpired).toBe(true);
   const paidUntilAfterStop = snapshot().paidUntilEpochMs;
   await new Promise((resolve) => setTimeout(resolve, 100));
   expect(snapshot().paidUntilEpochMs).toBe(paidUntilAfterStop);

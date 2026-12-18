@@ -1,14 +1,8 @@
+import type { SponsoredSessionView } from "@fiber/wallet";
 import { ACCOUNT_ID_HEADER, ChargingServiceRequestError } from "../wallet-session/chargingServiceApi";
 
-export type SponsoredSession = {
-  sessionId: string;
-  boothId?: string;
-  boothLabel?: string;
-  sponsorUsername: string | null;
-  mode: "fixed-time" | "continuous" | "tap-to-extend";
-  paidUntilEpochMs: number | null;
-  stopped: boolean;
-};
+export type SponsoredSession = Omit<SponsoredSessionView, "boothId" | "boothLabel"> &
+  Partial<Pick<SponsoredSessionView, "boothId" | "boothLabel">>;
 
 export type FriendSession = {
   sessionId: string;
@@ -28,6 +22,7 @@ export type ProfileApi = {
   claimUsername(username: string): Promise<string>;
   usernameExists(username: string): Promise<boolean>;
   readSponsoredSessions(): Promise<SponsoredSession[]>;
+  stopSponsoredSession(sessionId: string): Promise<void>;
   readFriendSessions(): Promise<FriendSession[]>;
 };
 
@@ -56,6 +51,7 @@ export function createProfileApi(options: { basePath: string; accountId: string 
     usernameExists: async (username) =>
       (await request<{ exists: boolean }>(`/usernames/${encodeURIComponent(username)}`)).exists,
     readSponsoredSessions: async () => (await request<{ sessions: SponsoredSession[] }>("/sponsored")).sessions,
+    stopSponsoredSession: (sessionId) => request<void>(`/sponsored/${encodeURIComponent(sessionId)}/stop`, { method: "POST" }),
     readFriendSessions: async () => (await request<{ sessions: FriendSession[] }>("/friend-sessions")).sessions,
   };
 }

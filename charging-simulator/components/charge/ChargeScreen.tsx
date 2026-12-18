@@ -2,13 +2,12 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useEffect, useRef, useState, type CSSProperties } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   ACCEPTED_CHARGING_ASSETS,
   CKB_ASSET,
   findChargingAssetById,
   formatAssetAmount,
-  MAX_REQUESTED_MINUTES,
   quoteChargingSession,
   readLatestChannelFundingTransactionHash,
   type ChannelPhase,
@@ -16,8 +15,11 @@ import {
 } from "@fiber/wallet";
 import { Icon } from "../app-shell/Icon";
 import { Select } from "../select/Select";
+import { ChargingDuration, getRequestedMinutes } from "./ChargingDuration";
 import { ChargingPort, type ChargingMode, type ChargingPortHandle } from "../charging-port/ChargingPort";
+import { minutesUntilBatteryFull } from "../charging-port/usePort";
 import { useFiberNode } from "../../lib/fiber-node/FiberNodeProvider";
+import { formatDateTime, formatMinutes } from "../../lib/format";
 import { readChargingHistory, upsertChargingHistoryRecord } from "../../lib/history/chargingHistory";
 import { useProfile } from "../../lib/profile/ProfileProvider";
 import { fetchChargingBooths } from "../../lib/wallet-session/chargingServiceApi";
@@ -49,9 +51,13 @@ export function ChargeScreen() {
   const [booths, setBooths] = useState<ChargingBoothView[]>([{ id: "booth-a", label: "Booth A", routed: false }]);
   const [boothId, setBoothId] = useState("booth-a");
   const [mode, setMode] = useState<ChargingMode>("tap-to-extend");
-  const [minutes, setMinutes] = useState(1);
+  const [startingMinutes, setStartingMinutes] = useState(1);
+  const [fixedMinutes, setFixedMinutes] = useState("1");
+  const [batteryLevel, setBatteryLevel] = useState<number | null>(null);
+  const [stoppedSponsoredSessionId, setStoppedSponsoredSessionId] = useState<string | null>(null);
+  const [sponsoredStopError, setSponsoredStopError] = useState(false);
   const [assetId, setAssetId] = useState(CKB_ASSET.id);
-  const { sponsoredSessions } = useProfile();
+  const { profileApi, sponsoredSessions } = useProfile();
 
   useEffect(() => {
     let cancelled = false;
@@ -70,19 +76,29 @@ export function ChargeScreen() {
     };
   }, []);
 
-  const sponsored = sponsoredSessions.find((candidate) => candidate.paidUntilEpochMs !== null && candidate.paidUntilEpochMs > Date.now());
+  const sponsored = sponsoredSessions.find((candidate) =>
+    (candidate.mode === "tap-to-extend" || candidate.sessionId !== stoppedSponsoredSessionId) &&
+    candidate.paidUntilEpochMs !== null && candidate.paidUntilEpochMs > Date.now());
 
   const asset = findChargingAssetById(assetId) ?? CKB_ASSET;
-  const requestedMinutes = mode === "continuous" ? 1 : minutes;
-  const quote = quoteChargingSession({ asset, mode, requestedMinutes });
+  const requestedMinutes = getRequestedMinutes(mode, fixedMinutes, startingMinutes);
+  const batteryMinutes = mode !== "tap-to-extend" && batteryLevel !== null ? minutesUntilBatteryFull(batteryLevel) : undefined;
+  const quote = requestedMinutes === null ? null : quoteChargingSession({
+    asset, mode, requestedMinutes, batteryMinutes: batteryMinutes || undefined,
+  });
+  const quotedCharge = quote && (mode === "fixed-time"
+    ? asset.pricePerMinute * BigInt(quote.requestedMinutes)
+    : quote.initialCharge);
   const { paidUntilEpochMs: paidUntil, paymentPending: pending, stopped, paidTimeExpired: expired } = snapshot;
   const active = paidUntil !== null && !expired;
+  const activeMode = snapshot.mode ?? mode;
+  const sponsoredOnPort = !active && !pending ? sponsored : undefined;
   const sessionInProgress = active || pending;
   const walletReady = state.phase === "ready" && balances !== null;
   const availableFunds = balances?.availableByAssetId[asset.id] ?? 0n;
   const openChannelFunds = balances?.inChannelByAssetId[asset.id] ?? 0n;
-  const openChannelCoversCharge = openChannelFunds >= quote.initialCharge;
-  const shortfall = openChannelCoversCharge || availableFunds >= quote.channelFundingAmount
+  const openChannelCoversCharge = quote !== null && openChannelFunds >= quote.initialCharge;
+  const shortfall = quote === null || openChannelCoversCharge || availableFunds >= quote.channelFundingAmount
     ? 0n
     : quote.channelFundingAmount - availableFunds;
 
@@ -95,7 +111,7 @@ export function ChargeScreen() {
       upsertChargingHistoryRecord(window.localStorage, {
         sessionId,
         startedAtMs,
-        mode,
+        mode: activeMode,
         assetId,
         paidMinutes: snapshot.paidMinutes,
         totalCharged: snapshot.totalCharged.toString(),
@@ -110,25 +126,39 @@ export function ChargeScreen() {
       .then((hash) => { if (!cancelled && hash) save(hash); })
       .catch(() => undefined);
     return () => { cancelled = true; };
-  }, [snapshot.sessionId, snapshot.paidMinutes, snapshot.totalCharged, expired, mode, assetId, nodeRpcClient]);
+  }, [snapshot.sessionId, snapshot.paidMinutes, snapshot.totalCharged, expired, activeMode, assetId, nodeRpcClient]);
 
   useEffect(() => {
     void refreshBalances().catch(() => undefined);
   }, [snapshot.channelPhase, snapshot.paidMinutes, refreshBalances]);
 
   function start() {
+    if (requestedMinutes === null || (mode !== "tap-to-extend" && !batteryMinutes)) return;
     if (shortfall > 0n) {
       router.push(`/wallet?asset=${asset.id}&shortfall=${shortfall.toString()}`);
       return;
     }
     port.current?.enableAudio();
-    void actions.startSession({ mode, requestedMinutes, asset, boothId });
+    void actions.startSession({ mode, requestedMinutes, batteryMinutes, asset, boothId });
+  }
+
+  async function stopSponsored() {
+    if (!sponsoredOnPort || !profileApi) return;
+    setSponsoredStopError(false);
+    try {
+      await profileApi.stopSponsoredSession(sponsoredOnPort.sessionId);
+      setStoppedSponsoredSessionId(sponsoredOnPort.sessionId);
+    } catch {
+      setSponsoredStopError(true);
+    }
   }
 
   function reset() {
     actions.reset();
     setBoothId(booths[0]?.id ?? "booth-a");
-    setMinutes(1);
+    setStartingMinutes(1);
+    setFixedMinutes("1");
+    setBatteryLevel(null);
     setMode("tap-to-extend");
     setAssetId(CKB_ASSET.id);
     setSession((id) => id + 1);
@@ -141,7 +171,9 @@ export function ChargeScreen() {
     boothId;
   const latestPayment = snapshot.payments[snapshot.payments.length - 1] ?? null;
 
-  const status = pending ? "Payment pending" : expired ? "Time expired" :
+  const status = batteryLevel === 100 && snapshot.mode && snapshot.mode !== "tap-to-extend" ? "Battery full" :
+    stopped && (expired || activeMode === "continuous") ? "Charging stopped" :
+    pending ? "Payment pending" : expired ? "Time expired" :
     stopped ? "Stopped · using paid time" : active ? "Payment settled" : "Awaiting payment";
 
   return (
@@ -153,17 +185,22 @@ export function ChargeScreen() {
         <ChargingPort
           key={session}
           ref={port}
-          paidUntil={(paidUntil ?? sponsored?.paidUntilEpochMs ?? null) === null ? null : new Date((paidUntil ?? sponsored?.paidUntilEpochMs)!).toISOString()}
-          mode={sponsored && paidUntil === null ? sponsored.mode : mode}
-          onStop={actions.stopFutureCharges}
-          onAddMinute={() => void actions.extendByOneMinute()}
-          stopped={stopped}
+          paidUntil={sponsoredOnPort ? sponsoredOnPort.paidUntilEpochMs : paidUntil}
+          mode={sponsoredOnPort?.mode ?? activeMode}
+          startedAtEpochMs={sponsoredOnPort ? sponsoredOnPort.startedAtEpochMs : snapshot.payments[0]?.settledAtEpochMs}
+          requestedMinutes={sponsoredOnPort ? sponsoredOnPort.requestedMinutes : snapshot.requestedMinutes}
+          paidMinutes={sponsoredOnPort ? sponsoredOnPort.paidMinutes : snapshot.paidMinutes}
+          onStop={() => void (sponsoredOnPort ? stopSponsored() : actions.stopFutureCharges())}
+          onBatteryLevelChange={setBatteryLevel}
+          onBatteryFull={() => void (sponsoredOnPort ? stopSponsored() : actions.stopFutureCharges("battery-full"))}
+          onAddMinute={sponsoredOnPort ? undefined : () => void actions.extendByOneMinute()}
+          stopped={sponsoredOnPort ? sponsoredOnPort.stopped || sponsoredOnPort.sessionId === stoppedSponsoredSessionId : stopped}
           renewalPending={pending}
         />
         <section className="controls" aria-label="Session controls">
           <div className="row">
             <h2>New session</h2>
-            <button className="link" onClick={reset}><Icon name="reset" />Reset</button>
+            <button className="link" disabled={sessionInProgress} onClick={reset}><Icon name="reset" />Reset</button>
           </div>
           <div className="mode">
             <span>Booth</span>
@@ -177,26 +214,16 @@ export function ChargeScreen() {
               onChange={(next) => setMode(next as ChargingMode)}
               options={modes.map(({ value, label }) => ({ value, label }))} />
           </div>
-          {mode !== "continuous" && (
-            <div className="mode">
-              <span className="slider-head">
-                <label htmlFor="starting-time">Starting time</label>
-                <output htmlFor="starting-time">{minutes} min</output>
-              </span>
-              <input id="starting-time" className="slider" type="range" min={1} max={MAX_REQUESTED_MINUTES} step={1}
-                value={minutes} disabled={sessionInProgress}
-                style={{ "--fill": `${((minutes - 1) / (MAX_REQUESTED_MINUTES - 1)) * 100}%` } as CSSProperties}
-                onChange={(event) => setMinutes(Number(event.target.value))} />
-              <span className="slider-scale" aria-hidden="true"><span>1</span><span>30</span><span>60</span></span>
-            </div>
-          )}
+          <ChargingDuration mode={mode} fixedMinutes={fixedMinutes} setFixedMinutes={setFixedMinutes}
+            startingMinutes={startingMinutes} setStartingMinutes={setStartingMinutes} disabled={sessionInProgress} />
           <div className="mode">
             <span>Pay with</span>
             <Select value={assetId} disabled={sessionInProgress} label="Pay with"
               onChange={setAssetId}
               options={ACCEPTED_CHARGING_ASSETS.map(({ id, displayName }) => ({ value: id, label: displayName }))} />
           </div>
-          <button className="primary start" disabled={sessionInProgress || friendSessionActive || !walletReady} onClick={start}>
+          <button className="primary start" disabled={sessionInProgress || friendSessionActive || !walletReady ||
+            requestedMinutes === null || (mode !== "tap-to-extend" && !batteryMinutes)} onClick={start}>
             <Icon name="bolt" />Start
           </button>
           <Link href="/charge/friend" className="button secondary" style={{ marginTop: 10 }}>
@@ -204,9 +231,15 @@ export function ChargeScreen() {
           </Link>
           <p className="hint">
             <Icon name="clock" />
-            {walletReady ? "Payments settle over Fiber." : "Starting your wallet…"}
+            {walletReady && batteryMinutes === 0 ? "Your battery is full." :
+              walletReady ? "Payments settle over Fiber." : "Starting your wallet…"}
           </p>
           {snapshot.failureMessage && <p className="failure" role="alert">{snapshot.failureMessage}</p>}
+          {sponsoredStopError && (
+            <p className="failure" role="alert">Could not stop sponsored charging.{" "}
+              <button type="button" className="link" onClick={() => void stopSponsored()}>Retry Stop</button>
+            </p>
+          )}
           <div className="details">
             <div className="row">
               <span>Booth</span>
@@ -217,8 +250,8 @@ export function ChargeScreen() {
               <strong>{formatAssetAmount(asset.pricePerMinute, asset)} / min</strong>
             </div>
             <div className="row">
-              <span>Quote · {requestedMinutes} min</span>
-              <strong>{formatAssetAmount(quote.initialCharge, asset)}</strong>
+              <span>{requestedMinutes === null ? "Quote" : `Quote · ${requestedMinutes} min`}</span>
+              <strong>{quotedCharge === null ? "—" : `${mode === "fixed-time" ? "Up to " : ""}${formatAssetAmount(quotedCharge, asset)}`}</strong>
             </div>
             <div className="row">
               <span>Channel</span>
@@ -235,12 +268,19 @@ export function ChargeScreen() {
               <code>{paidUntil === null ? "null" : new Date(paidUntil).toISOString().slice(11, 19) + " UTC"}</code>
             </div>
             {latestPayment && (
-              <div className="row">
-                <span>Receipt{snapshot.payments.length > 1 ? ` (${snapshot.payments.length})` : ""}</span>
-                <code title={latestPayment.paymentHash}>
-                  {`${latestPayment.paymentHash.slice(0, 10)}…${latestPayment.paymentHash.slice(-6)}`}
-                </code>
-              </div>
+              <details className="payment-receipt">
+                <summary className="row">
+                  <span>Receipt{snapshot.payments.length > 1 ? ` (${snapshot.payments.length})` : ""}</span>
+                  <code>{`${latestPayment.paymentHash.slice(0, 10)}…${latestPayment.paymentHash.slice(-6)}`}</code>
+                </summary>
+                <div className="payment-receipt-body">
+                  <span>Fiber payment hash</span>
+                  <code>{latestPayment.paymentHash}</code>
+                  <span>
+                    {latestPayment.settledAfterStop ? "Settled after Stop" : "Settled"} · {formatDateTime(latestPayment.settledAtEpochMs)} · {formatMinutes(latestPayment.minutes)}
+                  </span>
+                </div>
+              </details>
             )}
           </div>
         </section>

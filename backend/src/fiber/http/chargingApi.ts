@@ -33,6 +33,7 @@ const BOOTHS_PATH = "/api/charging/booths";
 const USERNAME_PATH = "/api/charging/username";
 const USERNAME_LOOKUP_PATTERN = /^\/api\/charging\/usernames\/([^/]+)$/;
 const SPONSORED_PATH = "/api/charging/sponsored";
+const SPONSORED_STOP_PATTERN = /^\/api\/charging\/sponsored\/([^/]+)\/stop$/;
 const FRIEND_SESSIONS_PATH = "/api/charging/friend-sessions";
 const SESSIONS_COLLECTION_PATTERN = /^\/api\/charging\/sessions$/;
 const SESSION_PATTERN = /^\/api\/charging\/sessions\/([^/]+)$/;
@@ -72,6 +73,7 @@ export function createChargingApi(chargingService: ChargingService): ChargingApi
       SESSION_PATTERN.test(pathname) ||
       SESSION_EXTENSION_PATTERN.test(pathname) ||
       SESSION_STOP_PATTERN.test(pathname) ||
+      SPONSORED_STOP_PATTERN.test(pathname) ||
       pathname === USERNAME_PATH ||
       pathname === SPONSORED_PATH ||
       pathname === FRIEND_SESSIONS_PATH ||
@@ -127,8 +129,18 @@ export function createChargingApi(chargingService: ChargingService): ChargingApi
 
     const stopMatch = SESSION_STOP_PATTERN.exec(pathname);
     if (method === "POST" && stopMatch) {
-      const view = await chargingService.stopSession(accountId, decodeURIComponent(stopMatch[1]!));
+      const { reason } = await request.readJsonBody();
+      if (reason !== undefined && reason !== "battery-full") {
+        throw new InvalidChargingRequestError("Invalid charging stop reason");
+      }
+      const view = await chargingService.stopSession(accountId, decodeURIComponent(stopMatch[1]!), reason);
       return { statusCode: 200, body: view };
+    }
+
+    const sponsoredStopMatch = SPONSORED_STOP_PATTERN.exec(pathname);
+    if (method === "POST" && sponsoredStopMatch) {
+      await chargingService.stopSponsoredSession(accountId, decodeURIComponent(sponsoredStopMatch[1]!));
+      return { statusCode: 204, body: undefined };
     }
 
     throw new AppError(405, "METHOD_NOT_ALLOWED", `${method} is not supported on ${pathname}`);

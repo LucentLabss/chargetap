@@ -6,6 +6,8 @@ import {
   type ChargingPaymentReceipt,
   type ChargingServiceApi,
   type ChargingSessionView,
+  type StartSessionRequest,
+  type StopSessionReason,
   type WalletAction,
   type WalletFiberGateway,
 } from "@fiber/wallet";
@@ -15,6 +17,8 @@ export type ChargingSessionSnapshot = {
   boothId: string | null;
   boothLabel: string | null;
   beneficiaryUsername: string | null;
+  mode: ChargingMode | null;
+  requestedMinutes: number | null;
   paidMinutes: number;
   totalCharged: bigint;
   paidUntilEpochMs: number | null;
@@ -42,6 +46,8 @@ export const INITIAL_CHARGING_SESSION_SNAPSHOT: ChargingSessionSnapshot = {
   boothId: null,
   boothLabel: null,
   beneficiaryUsername: null,
+  mode: null,
+  requestedMinutes: null,
   paidMinutes: 0,
   totalCharged: 0n,
   paidUntilEpochMs: null,
@@ -55,9 +61,9 @@ export const INITIAL_CHARGING_SESSION_SNAPSHOT: ChargingSessionSnapshot = {
 };
 
 export type WalletSessionController = {
-  startSession(request: { mode: ChargingMode; requestedMinutes: number; asset: ChargingAsset; boothId?: string; beneficiaryUsername?: string }): Promise<void>;
+  startSession(request: Omit<StartSessionRequest, "walletNodePublicKey" | "assetId"> & { asset: ChargingAsset }): Promise<void>;
   extendByOneMinute(): Promise<void>;
-  stopFutureCharges(): Promise<void>;
+  stopFutureCharges(reason?: StopSessionReason): Promise<void>;
   reset(): void;
   dispose(): void;
 };
@@ -78,6 +84,7 @@ export function createWalletSessionController(dependencies: {
   let generation = 0;
   let disposed = false;
   let sessionId: string | null = null;
+  let requestedMinutes: number | null = null;
   let latestView: ChargingSessionView | null = null;
   let startingSession = false;
   let stopRequested = false;
@@ -87,7 +94,7 @@ export function createWalletSessionController(dependencies: {
     channelPhase: "none",
     channelSpendableBalance: null,
   };
-  let driving = false;
+  let drivingGeneration: number | null = null;
   let paidTimeExpiryTimer: ReturnType<typeof setTimeout> | undefined;
   let wakeUpPolling: (() => void) | null = null;
   let paymentSettledWaiters: Array<() => void> = [];
@@ -105,10 +112,12 @@ export function createWalletSessionController(dependencies: {
       boothId: view?.boothId ?? null,
       boothLabel: view?.boothLabel ?? null,
       beneficiaryUsername: view?.beneficiaryUsername ?? null,
+      mode: view?.mode ?? null,
+      requestedMinutes: view?.requestedMinutes ?? requestedMinutes,
       paidMinutes: view?.paidMinutes ?? 0,
       totalCharged: BigInt(view?.totalCharged ?? "0"),
       paidUntilEpochMs,
-      paymentPending: sessionBusy && walletFailure === null && !(view?.failureMessage),
+      paymentPending: sessionBusy && !stopRequested && !view?.stopped && walletFailure === null && !view?.failureMessage,
       stopped: stopRequested || (view?.stopped ?? false),
       paidTimeExpired: paidUntilEpochMs !== null && paidUntilEpochMs <= Date.now(),
       ...retainedChannel,
@@ -141,6 +150,7 @@ export function createWalletSessionController(dependencies: {
 
   function applyView(view: ChargingSessionView, viewGeneration: number) {
     if (!isCurrent(viewGeneration)) return;
+    if (latestView?.stopped && !view.stopped) return;
     latestView = view;
     retainedChannel = {
       channelPhase: view.channelPhase,
@@ -166,7 +176,7 @@ export function createWalletSessionController(dependencies: {
 
   function needsPolling(view: ChargingSessionView): boolean {
     if (view.phase !== "idle") return true;
-    const renewsAutomatically = view.mode === "continuous" && !view.stopped && view.paidUntilEpochMs !== null;
+    const renewsAutomatically = view.mode !== "tap-to-extend" && !view.stopped && !view.failureMessage && view.paidUntilEpochMs !== null;
     return renewsAutomatically && !buildSnapshot().paidTimeExpired;
   }
 
@@ -183,15 +193,15 @@ export function createWalletSessionController(dependencies: {
   }
 
   async function driveSession(driveGeneration: number) {
-    if (driving) {
+    if (drivingGeneration === driveGeneration) {
       wakeUpPolling?.();
       return;
     }
-    driving = true;
+    drivingGeneration = driveGeneration;
     try {
       while (isCurrent(driveGeneration) && sessionId !== null && latestView !== null) {
         const action = latestView.pendingAction;
-        if (action && action.actionId !== lastExecutedActionId) {
+        if (!stopRequested && !latestView.stopped && action && action.actionId !== lastExecutedActionId) {
           lastExecutedActionId = action.actionId;
           await executeWalletAction(action);
         } else if (needsPolling(latestView)) {
@@ -208,12 +218,13 @@ export function createWalletSessionController(dependencies: {
         publishSnapshot();
       }
     } finally {
-      driving = false;
+      if (drivingGeneration === driveGeneration) drivingGeneration = null;
     }
   }
 
   function resetSessionState() {
     sessionId = null;
+    requestedMinutes = null;
     latestView = null;
     startingSession = false;
     stopRequested = false;
@@ -223,22 +234,20 @@ export function createWalletSessionController(dependencies: {
   }
 
   return {
-    async startSession({ mode, requestedMinutes, asset, boothId, beneficiaryUsername }) {
+    async startSession({ asset, ...request }) {
       generation += 1;
       const startGeneration = generation;
       wakeUpPolling?.();
       resetSessionState();
+      requestedMinutes = request.requestedMinutes;
       startingSession = true;
       publishSnapshot();
       try {
         const walletNodePublicKey = await walletGateway.readNodePublicKey();
         const view = await chargingServiceApi.startSession({
           walletNodePublicKey,
-          mode,
-          requestedMinutes,
+          ...request,
           assetId: asset.id,
-          ...(boothId ? { boothId } : {}),
-          ...(beneficiaryUsername ? { beneficiaryUsername } : {}),
         });
         if (!isCurrent(startGeneration)) return;
         sessionId = view.sessionId;
@@ -257,7 +266,7 @@ export function createWalletSessionController(dependencies: {
 
     async extendByOneMinute() {
       const activeGeneration = generation;
-      if (sessionId === null || latestView === null || latestView.phase !== "idle" || buildSnapshot().stopped) return;
+      if (sessionId === null || latestView?.mode !== "tap-to-extend" || latestView.phase !== "idle" || buildSnapshot().stopped) return;
       walletFailure = null;
       try {
         applyView(await chargingServiceApi.extendSession(sessionId), activeGeneration);
@@ -271,17 +280,21 @@ export function createWalletSessionController(dependencies: {
       await waitUntilPaymentSettled();
     },
 
-    async stopFutureCharges() {
+    async stopFutureCharges(reason) {
       const activeGeneration = generation;
-      if (sessionId === null) return;
+      if (sessionId === null || stopRequested || (latestView?.stopped && reason !== "battery-full")) return;
       stopRequested = true;
       publishSnapshot();
       try {
-        applyView(await chargingServiceApi.stopSession(sessionId), activeGeneration);
+        applyView(await chargingServiceApi.stopSession(sessionId, reason), activeGeneration);
       } catch (failure) {
         if (!isCurrent(activeGeneration)) return;
         walletFailure = describeFailure(failure);
-        publishSnapshot();
+      } finally {
+        if (isCurrent(activeGeneration)) {
+          stopRequested = false;
+          publishSnapshot();
+        }
       }
     },
 

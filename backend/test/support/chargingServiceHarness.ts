@@ -24,11 +24,12 @@ export function createChargingServiceHarness(timing: Partial<ChargingServiceTimi
     },
   });
 
-  function startSession(mode: "fixed-time" | "continuous" | "tap-to-extend", requestedMinutes: number) {
+  function startSession(mode: "fixed-time" | "continuous" | "tap-to-extend", requestedMinutes: number, batteryMinutes?: number) {
     return service.startSession(ACCOUNT_ID, {
       walletNodePublicKey: FAKE_WALLET_NODE_PUBLIC_KEY,
       mode,
       requestedMinutes,
+      batteryMinutes,
       assetId: CKB_ASSET.id,
     });
   }

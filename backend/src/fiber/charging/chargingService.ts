@@ -9,6 +9,7 @@ import type {
   SessionPhase,
   SponsoredSessionView,
   StartSessionRequest,
+  StopSessionReason,
 } from "./contract.ts";
 import { InvalidChargingRequestError, SessionNotFoundError } from "./errors.ts";
 import type { SessionRecord, SessionStore } from "./sessionStore.ts";
@@ -61,7 +62,8 @@ export type ChargingService = {
   startSession(accountId: string, request: StartSessionRequest): Promise<ChargingSessionView>;
   readSession(accountId: string, sessionId: string): Promise<ChargingSessionView>;
   extendSession(accountId: string, sessionId: string): Promise<ChargingSessionView>;
-  stopSession(accountId: string, sessionId: string): Promise<ChargingSessionView>;
+  stopSession(accountId: string, sessionId: string, reason?: StopSessionReason): Promise<ChargingSessionView>;
+  stopSponsoredSession(accountId: string, sessionId: string): Promise<void>;
   listSponsoredSessions(accountId: string): Promise<SponsoredSessionView[]>;
   listFriendSessions(accountId: string): Promise<FriendSessionView[]>;
   restoreTimers(): Promise<void>;
@@ -84,6 +86,12 @@ function derivePhase(record: SessionRecord): SessionPhase {
   return record.queuedMinutes > 0 ? "preparing" : "idle";
 }
 
+function canRenew(record: SessionRecord): boolean {
+  if (record.stopped || record.failureMessage || record.mode === "tap-to-extend") return false;
+  if (record.batteryMinutes !== undefined && record.paidMinutes >= record.batteryMinutes) return false;
+  return record.mode === "continuous" || record.paidMinutes < record.quote.requestedMinutes;
+}
+
 function deriveChannelPhase(record: SessionRecord): ChannelPhase {
   if (record.channel === null) return record.channelOpenRequestedAtEpochMs === null ? "none" : "opening";
   return record.channel.state;
@@ -101,6 +109,7 @@ function buildView(
     beneficiaryUsername,
     mode: record.mode,
     assetId: record.asset.id,
+    requestedMinutes: record.quote.requestedMinutes,
     phase: derivePhase(record),
     paidUntilEpochMs: record.paidUntilEpochMs,
     paidMinutes: record.paidMinutes,
@@ -211,9 +220,9 @@ export function createChargingService(dependencies: {
         Math.max(0, paidUntilEpochMs - now()),
       ),
     };
-    if (record.mode === "continuous" && !record.stopped) {
+    if (canRenew(record)) {
       timers.renewal = setTimeout(
-        () => runInBackground(() => runExclusively(sessionId, () => renewContinuousSession(sessionId))),
+        () => runInBackground(() => runExclusively(sessionId, () => renewSession(sessionId))),
         Math.max(0, paidUntilEpochMs - timing.renewalLeadMs - now()),
       );
     }
@@ -241,14 +250,14 @@ export function createChargingService(dependencies: {
 
   async function handlePaidTimeExpired(sessionId: string) {
     const record = await sessionStore.read(sessionId);
-    if (!record) return;
+    if (!record || (record.paidUntilEpochMs ?? 0) > now()) return;
     clearPaidTimeTimers(sessionId);
     scheduleIdleChannelClose(record);
   }
 
-  async function renewContinuousSession(sessionId: string) {
+  async function renewSession(sessionId: string) {
     const record = await sessionStore.read(sessionId);
-    if (!record || record.stopped || record.pendingCharge || record.queuedMinutes > 0) return;
+    if (!record || !canRenew(record) || record.pendingCharge || record.queuedMinutes > 0) return;
     record.queuedMinutes = 1;
     await advance(record);
     await sessionStore.write(record);
@@ -373,6 +382,23 @@ export function createChargingService(dependencies: {
     });
   }
 
+  function stopCharging(record: SessionRecord, immediate: boolean) {
+    record.stopped = true;
+    record.queuedMinutes = 0;
+    // Keep any invoice for settlement reconciliation, but offer no new wallet action.
+    record.pendingAction = null;
+    record.channelOpenRequestedAtEpochMs = null;
+    clearTimeout(paidTimeTimersBySessionId.get(record.sessionId)?.renewal);
+    const currentTime = now();
+    if (immediate && record.paidUntilEpochMs !== null && record.paidUntilEpochMs > currentTime) {
+      record.paidUntilEpochMs = currentTime;
+      clearPaidTimeTimers(record.sessionId);
+    }
+    if (record.channel?.state === "ready" && (record.paidUntilEpochMs === null || record.paidUntilEpochMs <= currentTime)) {
+      scheduleIdleChannelClose(record);
+    }
+  }
+
   return {
     usernameDirectory,
     listBooths() {
@@ -397,8 +423,9 @@ export function createChargingService(dependencies: {
         if (beneficiaryAccountId === null) throw new InvalidChargingRequestError("No user has that username");
       }
       let quote;
+      const batteryMinutes = beneficiaryAccountId === null && request.mode !== "tap-to-extend" ? request.batteryMinutes : undefined;
       try {
-        quote = quoteChargingSession({ asset, mode: request.mode, requestedMinutes: request.requestedMinutes });
+        quote = quoteChargingSession({ asset, mode: request.mode, requestedMinutes: request.requestedMinutes, batteryMinutes });
       } catch (failure) {
         throw new InvalidChargingRequestError(describeFailure(failure));
       }
@@ -412,11 +439,12 @@ export function createChargingService(dependencies: {
         mode: request.mode,
         asset,
         quote,
+        batteryMinutes,
         paidUntilEpochMs: null,
         paidMinutes: 0,
         totalCharged: 0n,
         stopped: false,
-        queuedMinutes: request.requestedMinutes,
+        queuedMinutes: request.mode === "tap-to-extend" ? request.requestedMinutes : 1,
         pendingCharge: null,
         channel: null,
         channelOpenRequestedAtEpochMs: null,
@@ -433,30 +461,24 @@ export function createChargingService(dependencies: {
 
     extendSession: (accountId, sessionId) =>
       updateSession(accountId, sessionId, async (record) => {
-        const extendable = record.paidUntilEpochMs !== null && !record.stopped;
+        const extendable = record.mode === "tap-to-extend" && record.paidUntilEpochMs !== null && !record.stopped;
         if (!extendable || record.pendingCharge || record.queuedMinutes > 0) return;
         record.failureMessage = null;
         record.queuedMinutes = 1;
         await advance(record);
       }),
 
-    stopSession: (accountId, sessionId) =>
+    stopSession: (accountId, sessionId, reason) =>
       updateSession(accountId, sessionId, (record) => {
-        record.stopped = true;
-        clearTimeout(paidTimeTimersBySessionId.get(sessionId)?.renewal);
-        if (record.pendingCharge === null) {
-          record.queuedMinutes = 0;
-          if (record.pendingAction?.type === "open-channel") {
-            record.pendingAction = null;
-          }
-        }
-        if (
-          record.channel?.state === "ready" &&
-          (record.paidUntilEpochMs === null || record.paidUntilEpochMs <= now())
-        ) {
-          scheduleIdleChannelClose(record);
-        }
+        stopCharging(record, record.mode === "continuous" || (record.mode === "fixed-time" && reason === "battery-full"));
       }),
+
+    async stopSponsoredSession(accountId, sessionId) {
+      await updateSession(null, sessionId, (record) => {
+        if (record.beneficiaryAccountId !== accountId) throw new SessionNotFoundError();
+        stopCharging(record, record.mode !== "tap-to-extend");
+      });
+    },
 
     async listFriendSessions(accountId) {
       const records = await sessionStore.listBySponsor(accountId);
@@ -487,6 +509,9 @@ export function createChargingService(dependencies: {
           boothLabel: resolveBooth(record.boothId).label,
           sponsorUsername: usernameDirectory.findUsername(record.accountId) ?? null,
           mode: record.mode,
+          requestedMinutes: record.quote.requestedMinutes,
+          paidMinutes: record.paidMinutes,
+          startedAtEpochMs: record.payments[0]?.settledAtEpochMs ?? null,
           paidUntilEpochMs: record.paidUntilEpochMs,
           stopped: record.stopped,
         }));

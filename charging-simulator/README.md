@@ -14,7 +14,7 @@ An installable PWA for paying for phone charging by the minute with Fiber. The u
 
 - A username is claimed against the browser node's public key through `/api/charging/username` on the backend (persisted to `usernames.json` next to the database). There is no real authentication yet, so treat usernames as a testnet convenience.
 - A friend session is a normal session whose `beneficiaryUsername` is set. The sponsor's wallet performs every payment, and the beneficiary only reads `paidUntil` from `/api/charging/sponsored`, so they never see invoices.
-- The optional six-digit passcode (PBKDF2 hash in `localStorage`) locks the app on launch and after a minute in the background, and gates showing the recovery key. It stops someone with your unlocked phone, but it does not encrypt the wallet key in `localStorage`.
+- The optional six-digit passcode (PBKDF2 hash in `localStorage`) locks the app on launch and after five minutes in the background, and gates showing the recovery key. It stops someone with your unlocked phone, but it does not encrypt the wallet key in `localStorage`.
 
 ## Run locally
 
@@ -46,6 +46,8 @@ Open the app in Chrome, Edge or Safari and use the **Install** button in the hea
 
 The backend owns every decision that involves money or time: the quote, channel reuse, invoices, `paidUntil`, renewals, and the idle close with its refund. The wallet never reports success. The server's session carries a `pendingAction` (`open-channel` or `pay-invoice`), the browser node performs it, and the backend checks the outcome on the merchant node. Channel and payments travel over Fiber's peer-to-peer connection, not through the API.
 
+Fixed-time accepts a whole number of minutes and pays in one-minute installments up to that duration. Continuous renews in one-minute installments while the channel can fund them. Both stop at 100% simulated battery. Stop ends continuous charging immediately and prevents further renewal. Invoices already settled are charged in whole minutes, and the channel returns unused funds when it closes.
+
 [lib/wallet-session](lib/wallet-session) is the session side, and [lib/fiber-node](lib/fiber-node) starts and exposes the browser node. The browser only calls `/api/charging`, which Next.js proxies to the backend (`CHARGING_API_URL`, default `http://127.0.0.1:4000`). The account id it sends is the node's public key, as a placeholder until the backend has real authentication.
 
 ## Integrate with the session screen
@@ -67,6 +69,7 @@ return (
     paidUntil={session.paidUntil}
     mode={mode}
     onStop={stopFuturePayments}
+    onBatteryFull={stopAtFullBattery}
     onAddMinute={addMinutePayment}
     stopped={stopped}
     renewalPending={renewalPending}
@@ -78,7 +81,7 @@ Import `useRef` from React and the named exports `ChargingPort` and `type Chargi
 
 - Pass `null` before settlement, then the backend's latest confirmed `paidUntil` as an ISO 8601 string with timezone or a Unix timestamp in **milliseconds**. Fixed-time, continuous and tap-to-extend all use the same prop. The browser compares it with its local clock.
 - Pass `mode` as `fixed-time`, `continuous` or `tap-to-extend`. The overlay always displays Stop and displays Add 1 minute in tap-to-extend mode. The session screen owns payment and Stop handling. Pass `stopped` and `renewalPending` to reflect their current state in the overlay.
-- Keep the card mounted during payment, renewal and Stop. Retain the confirmed timestamp while waiting for updates and after Stop. Replace it when a new settlement arrives. Changing the React key on renewal would reset the simulation.
+- Keep the card mounted during payment, renewal and Stop. Use the confirmed timestamp from each response. A renewal extends it, while an immediate Stop can shorten it. Call the session stop API with `battery-full` from `onBatteryFull`. Changing the React key on renewal would reset the simulation.
 - The battery starts from one browser reading per mount, falling back to 18%. It gains one point per 30 seconds of paid charging, freezes between paid intervals and caps at 100%. A reload or a fresh mount starts a new simulation. An already full battery stays at 100%.
 
 ## Verify

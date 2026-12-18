@@ -3,6 +3,10 @@ import { useEffect, useRef, useState } from "react";
 const STEP_MS = 30_000;
 const FALLBACK_LEVEL = 18;
 
+export function minutesUntilBatteryFull(level: number) {
+  return Math.ceil((100 - level) * STEP_MS / 60_000);
+}
+
 async function readBattery() {
   try {
     const device = navigator as Navigator & {
@@ -11,7 +15,7 @@ async function readBattery() {
     const battery = await device.getBattery?.();
     const level = battery?.level;
     if (typeof level === "number" && level >= 0 && level <= 1) {
-      return Math.round(level * 100);
+      return level === 1 ? 100 : Math.min(99, Math.round(level * 100));
     }
   } catch {
     // Some browsers expose getBattery but deny access.
@@ -19,13 +23,13 @@ async function readBattery() {
   return FALLBACK_LEVEL;
 }
 
-export function usePort(paidUntil: string | number | null, onConnect: () => void) {
+export function usePort(paidUntil: string | number | null) {
   const timestamp = typeof paidUntil === "string" ? Date.parse(paidUntil) : paidUntil;
   const until = timestamp && Number.isFinite(timestamp) ? timestamp : 0;
-  const [startLevel, setStartLevel] = useState(FALLBACK_LEVEL);
+  const [startLevel, setStartLevel] = useState<number | null>(null);
   const battery = useRef<Promise<number> | null>(null);
   const clock = useRef({ at: 0, until: 0, chargedMs: 0 });
-  const [display, setDisplay] = useState({ seconds: 0, steps: 0 });
+  const [display, setDisplay] = useState({ seconds: 0, steps: 0, paidClockEpochMs: 0 });
 
   useEffect(() => {
     // Reuse the initial read across React Strict Mode's effect replay.
@@ -49,10 +53,10 @@ export function usePort(paidUntil: string | number | null, onConnect: () => void
       setDisplay({
         seconds: Math.ceil(left / 1000),
         steps: Math.floor(chargedMs / STEP_MS),
+        paidClockEpochMs: Math.min(now, until),
       });
 
       if (left > 0) {
-        if (previous.until <= now) onConnect();
         const nextSecond = left % 1000 || 1000;
         const nextStep = STEP_MS - (chargedMs % STEP_MS);
         timer = window.setTimeout(sync, Math.min(nextSecond, nextStep));
@@ -67,10 +71,12 @@ export function usePort(paidUntil: string | number | null, onConnect: () => void
       document.removeEventListener("visibilitychange", sync);
       window.removeEventListener("pageshow", sync);
     };
-  }, [until, onConnect]);
+  }, [until]);
 
   return {
     seconds: display.seconds,
-    level: Math.min(100, startLevel + display.steps),
+    paidClockEpochMs: display.paidClockEpochMs,
+    level: Math.min(100, (startLevel ?? FALLBACK_LEVEL) + display.steps),
+    batteryReady: startLevel !== null,
   };
 }

@@ -136,7 +136,8 @@ test("claims usernames, rejects taken ones and lets a sponsor charge for a frien
 
   const started = await post(configuredBaseUrl, "/api/charging/sessions", { ...startRequest, beneficiaryUsername: "sam_q" });
   assert.equal(started.status, 201);
-  assert.equal(((await started.json()) as { beneficiaryUsername: string }).beneficiaryUsername, "sam_q");
+  const friendSession = (await started.json()) as { sessionId: string; beneficiaryUsername: string };
+  assert.equal(friendSession.beneficiaryUsername, "sam_q");
 
   const sponsored = (await (await request("GET", "/api/charging/sponsored", friendAccountId)).json()) as {
     sessions: Array<{ sponsorUsername: string; pendingAction?: unknown }>;
@@ -150,4 +151,10 @@ test("claims usernames, rejects taken ones and lets a sponsor charge for a frien
   };
   assert.equal(mine.sessions.length >= 1, true);
   assert.equal(mine.sessions[0]!.beneficiaryUsername, "sam_q");
+
+  const sponsoredStopPath = `/api/charging/sponsored/${friendSession.sessionId}/stop`;
+  assert.equal((await post(configuredBaseUrl, sponsoredStopPath, {}, "unrelated-account")).status, 404);
+  assert.equal((await post(configuredBaseUrl, sponsoredStopPath, {}, friendAccountId)).status, 204);
+  const stopped = await request("GET", `/api/charging/sessions/${friendSession.sessionId}`, ACCOUNT_ID);
+  assert.equal(((await stopped.json()) as { stopped: boolean }).stopped, true);
 });

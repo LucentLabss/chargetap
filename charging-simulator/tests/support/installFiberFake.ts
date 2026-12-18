@@ -61,6 +61,7 @@ function fiberFakeScript(options: FiberFakeOptions) {
 
   type Session = {
     id: string; boothId: string; mode: string; assetId: string; paidUntil: number | null; stopped: boolean;
+    requestedMinutes: number; batteryMinutes?: number; failureMessage: string | null;
     queuedMinutes: number; invoiceHash: string | null; invoiceAmount: bigint; pending: Pending | null;
     paidMinutes: number; totalCharged: bigint; payments: Receipt[];
   };
@@ -95,7 +96,7 @@ function fiberFakeScript(options: FiberFakeOptions) {
       channelPhase: channelSpendable === null ? (session.pending?.type === "open-channel" ? "opening" : "none") : "ready",
       channelSpendableBalance: channelSpendable === null ? null : channelSpendable.toString(),
       pendingAction: session.pending,
-      failureMessage: null,
+      failureMessage: session.failureMessage,
       payments: session.payments,
     };
   }
@@ -127,17 +128,31 @@ function fiberFakeScript(options: FiberFakeOptions) {
       session.invoiceHash = null;
       session.pending = null;
     }
+    if (!session.stopped && !session.failureMessage && !session.pending && session.mode !== "tap-to-extend" &&
+      session.paidUntil !== null && session.paidUntil > Date.now() && session.paidUntil - Date.now() <= 15_000 &&
+      (session.mode === "continuous" || session.paidMinutes < session.requestedMinutes) &&
+      session.paidMinutes < (session.batteryMinutes ?? Infinity)) {
+      if ((channelSpendable ?? 0n) >= ASSETS[session.assetId]!.pricePerMinute) {
+        session.queuedMinutes = 1;
+        raiseInvoice(session);
+      } else {
+        session.failureMessage = "The channel balance is too low for more charging time";
+      }
+    }
   }
 
-  function startSession(body: { boothId?: string; mode: string; requestedMinutes: number; assetId: string }) {
+  function startSession(body: { boothId?: string; mode: string; requestedMinutes: number; batteryMinutes?: number; assetId: string }) {
     const asset = ASSETS[body.assetId]!;
-    const initialCharge = asset.pricePerMinute * BigInt(body.requestedMinutes);
-    const deposit = asset.pricePerMinute * BigInt(body.requestedMinutes + EXTENSION_ALLOWANCE_MINUTES[body.mode]!);
+    const initialMinutes = body.mode === "tap-to-extend" ? body.requestedMinutes : 1;
+    const initialCharge = asset.pricePerMinute * BigInt(initialMinutes);
+    const depositMinutes = Math.min(body.requestedMinutes + EXTENSION_ALLOWANCE_MINUTES[body.mode]!, body.batteryMinutes ?? Infinity);
+    const deposit = asset.pricePerMinute * BigInt(depositMinutes);
     const funding = deposit + asset.reserve > asset.minimumFunding ? deposit + asset.reserve : asset.minimumFunding;
     const boothId = BOOTHS.some((candidate) => candidate.id === body.boothId) ? body.boothId! : BOOTHS[0]!.id;
     const session: Session = {
       id: nextId("session"), boothId, mode: body.mode, assetId: body.assetId, paidUntil: null, stopped: false,
-      queuedMinutes: body.requestedMinutes, invoiceHash: null, invoiceAmount: 0n, pending: null,
+      requestedMinutes: body.requestedMinutes, batteryMinutes: body.batteryMinutes, failureMessage: null,
+      queuedMinutes: initialMinutes, invoiceHash: null, invoiceAmount: 0n, pending: null,
       paidMinutes: 0, totalCharged: 0n, payments: [],
     };
     sessions.set(session.id, session);
@@ -287,9 +302,17 @@ function fiberFakeScript(options: FiberFakeOptions) {
     }
     const session = sessionMatch ? sessions.get(sessionMatch[1]!) : undefined;
     if (!session) return respondJson({ error: { code: "CHARGING_SESSION_NOT_FOUND", message: "Charging session not found" } }, 404);
-    if (sessionMatch![2] === "/stop") session.stopped = true;
+    if (sessionMatch![2] === "/stop") {
+      session.stopped = true;
+      session.queuedMinutes = 0;
+      session.pending = null;
+      session.invoiceHash = null;
+      if (session.paidUntil !== null && (session.mode === "continuous" || body.reason === "battery-full")) {
+        session.paidUntil = Math.min(session.paidUntil, Date.now());
+      }
+    }
     else if (sessionMatch![2] === "/extend") {
-      if (!session.stopped && !session.pending && session.queuedMinutes === 0) {
+      if (session.mode === "tap-to-extend" && !session.stopped && !session.pending && session.queuedMinutes === 0) {
         session.queuedMinutes = 1;
         raiseInvoice(session);
       }

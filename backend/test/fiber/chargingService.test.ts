@@ -106,8 +106,10 @@ test("closes a channel that cannot cover the first charge and asks for a fresh o
   freezeClockAndTimers();
   const { service, startSession, settleSession, walletBalanceInCkb } = createChargingServiceHarness();
   const first = await settleSession(await startSession("fixed-time", 2));
-  assert.equal(first.channelSpendableBalance, "0");
-  mock.timers.tick(2 * ONE_MINUTE_MS);
+  mock.timers.tick(ONE_MINUTE_MS - 15_000);
+  const renewed = await settleSession(await service.readSession(ACCOUNT_ID, first.sessionId));
+  assert.equal(renewed.channelSpendableBalance, "0");
+  mock.timers.tick(ONE_MINUTE_MS + 15_000);
 
   const second = await startSession("fixed-time", 1);
   assert.equal(second.pendingAction, null);
@@ -148,10 +150,65 @@ test("a stopped continuous session raises no further invoices", async () => {
   freezeClockAndTimers();
   const { service, startSession, settleSession } = createChargingServiceHarness();
   const paid = await settleSession(await startSession("continuous", 1));
-  await service.stopSession(ACCOUNT_ID, paid.sessionId);
+  const stopped = await service.stopSession(ACCOUNT_ID, paid.sessionId);
+  assert.equal(stopped.paidUntilEpochMs, Date.now());
   mock.timers.tick(ONE_MINUTE_MS);
   await new Promise<void>((resolve) => setImmediate(resolve));
   assert.equal((await service.readSession(ACCOUNT_ID, paid.sessionId)).pendingAction, null);
+  service.dispose();
+});
+
+test("fixed time bills one minute at a time and never exceeds the requested duration", async () => {
+  freezeClockAndTimers();
+  const { service, startSession, settleSession } = createChargingServiceHarness();
+  const first = await settleSession(await startSession("fixed-time", 2));
+  assert.equal(first.paidMinutes, 1);
+  assert.equal(first.totalCharged, SHANNONS_PER_CKB.toString());
+  assert.equal((await service.extendSession(ACCOUNT_ID, first.sessionId)).pendingAction, null);
+  mock.timers.tick(45_000);
+  const second = await settleSession(await service.readSession(ACCOUNT_ID, first.sessionId));
+  assert.equal(second.paidMinutes, 2);
+  assert.equal(second.paidUntilEpochMs, first.paidUntilEpochMs! + ONE_MINUTE_MS);
+  mock.timers.tick(2 * ONE_MINUTE_MS);
+  const expired = await service.readSession(ACCOUNT_ID, first.sessionId);
+  assert.equal(expired.pendingAction, null);
+  assert.equal(expired.totalCharged, (2n * SHANNONS_PER_CKB).toString());
+  service.dispose();
+});
+
+for (const mode of ["fixed-time", "continuous"] as const) {
+  test(`${mode} avoids a renewal beyond the battery limit and can stop early at full`, async () => {
+    freezeClockAndTimers();
+    const { service, startSession, settleSession } = createChargingServiceHarness();
+    const paid = await settleSession(await startSession(mode, 5, 1));
+    mock.timers.tick(45_000);
+    const beforeExpiry = await service.readSession(ACCOUNT_ID, paid.sessionId);
+    assert.equal(beforeExpiry.pendingAction, null);
+    const stopped = await service.stopSession(ACCOUNT_ID, paid.sessionId, "battery-full");
+    assert.equal(stopped.stopped, true);
+    assert.equal(stopped.paidUntilEpochMs, Date.now());
+    assert.equal(stopped.totalCharged, SHANNONS_PER_CKB.toString());
+    service.dispose();
+  });
+}
+
+test("continuous charging stops renewing when the channel cannot fund the next minute", async () => {
+  freezeClockAndTimers();
+  const { service, startSession, settleSession } = createChargingServiceHarness();
+  const fixed = await settleSession(await startSession("fixed-time", 2));
+  await service.stopSession(ACCOUNT_ID, fixed.sessionId);
+  mock.timers.tick(ONE_MINUTE_MS);
+  const continuous = await settleSession(await startSession("continuous", 1));
+  assert.equal(continuous.channelSpendableBalance, "0");
+  mock.timers.tick(45_000);
+  const insufficient = await service.readSession(ACCOUNT_ID, continuous.sessionId);
+  assert.match(insufficient.failureMessage ?? "", /balance is too low/);
+  assert.equal(insufficient.pendingAction, null);
+  assert.equal(insufficient.paidUntilEpochMs, continuous.paidUntilEpochMs);
+  mock.timers.tick(ONE_MINUTE_MS);
+  const expired = await service.readSession(ACCOUNT_ID, continuous.sessionId);
+  assert.equal(expired.totalCharged, SHANNONS_PER_CKB.toString());
+  assert.equal(expired.pendingAction, null);
   service.dispose();
 });
 

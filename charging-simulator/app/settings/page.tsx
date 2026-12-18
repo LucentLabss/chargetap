@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useEffect, useState, type FormEvent } from "react";
-import { useAppLock } from "../../components/app-lock/AppLockGate";
+import { AUTO_LOCK_MINUTES, useAppLock } from "../../components/app-lock/AppLockGate";
 import { Icon } from "../../components/app-shell/Icon";
 import { PASSCODE_LENGTH, isValidPasscode } from "../../lib/app-lock/passcode";
 import { useFiberNode } from "../../lib/fiber-node/FiberNodeProvider";
@@ -103,7 +103,7 @@ function SecurityCard() {
     <section className="card" aria-label="Security">
       <div className="card-header"><h2>Security</h2><span className="badge">{passcodeEnabled ? "Passcode on" : "Passcode off"}</span></div>
       <p className="caption">
-        A passcode locks ChargeTap on this device whenever it is opened or has been in the background for a minute.
+        A passcode locks ChargeTap when opened or after {AUTO_LOCK_MINUTES} minutes in the background.
         It keeps people with your phone out of the app. It does not encrypt the wallet, so keep your recovery key private.
       </p>
       {mode === "idle" && (

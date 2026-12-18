@@ -17,6 +17,7 @@ export type SessionRecord = {
   mode: ChargingMode;
   asset: ChargingAsset;
   quote: ChargingQuote;
+  batteryMinutes?: number;
   paidUntilEpochMs: number | null;
   paidMinutes: number;
   totalCharged: bigint;

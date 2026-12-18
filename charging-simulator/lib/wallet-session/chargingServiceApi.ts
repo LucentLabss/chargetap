@@ -49,6 +49,8 @@ export function createHttpChargingServiceApi(options: { basePath: string; accoun
     startSession: (request) => requestSession("/sessions", { method: "POST", body: JSON.stringify(request) }),
     readSession: (sessionId) => requestSession(sessionPath(sessionId)),
     extendSession: (sessionId) => requestSession(`${sessionPath(sessionId)}/extend`, { method: "POST", body: "{}" }),
-    stopSession: (sessionId) => requestSession(`${sessionPath(sessionId)}/stop`, { method: "POST", body: "{}" }),
+    stopSession: (sessionId, reason) => requestSession(`${sessionPath(sessionId)}/stop`, {
+      method: "POST", body: JSON.stringify({ reason }),
+    }),
   };
 }

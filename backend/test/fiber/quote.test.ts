@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { formatAssetAmount } from "../../src/fiber/channel/amounts.ts";
 import { CKB_ASSET, RUSD_ASSET } from "../../src/fiber/channel/assets.ts";
-import { quoteChargingSession } from "../../src/fiber/channel/quote.ts";
+import { MAX_REQUESTED_MINUTES, quoteChargingSession } from "../../src/fiber/channel/quote.ts";
 
 const SHANNONS_PER_CKB = 100_000_000n;
 
@@ -12,11 +12,16 @@ test("quote charges the requested minutes and funds the channel with deposit plu
   assert.equal(quote.channelFundingAmount, (3n + 10n + 100n) * SHANNONS_PER_CKB);
 });
 
-test("fixed-time deposits exactly the quote and continuous deposits a renewal allowance", () => {
+test("fixed-time and continuous bill the first minute and fund further minutes separately", () => {
   const fixed = quoteChargingSession({ asset: CKB_ASSET, mode: "fixed-time", requestedMinutes: 5 });
   const continuous = quoteChargingSession({ asset: CKB_ASSET, mode: "continuous", requestedMinutes: 5 });
+  assert.equal(fixed.initialCharge, SHANNONS_PER_CKB);
+  assert.equal(continuous.initialCharge, SHANNONS_PER_CKB);
   assert.equal(fixed.channelFundingAmount, 105n * SHANNONS_PER_CKB);
   assert.equal(continuous.channelFundingAmount, 135n * SHANNONS_PER_CKB);
+  const batteryLimited = quoteChargingSession({ asset: CKB_ASSET, mode: "fixed-time", requestedMinutes: 5, batteryMinutes: 2 });
+  assert.equal(batteryLimited.requestedMinutes, 5);
+  assert.equal(batteryLimited.channelFundingAmount, 102n * SHANNONS_PER_CKB);
 });
 
 test("funding never drops below the amount the merchant node auto-accepts", () => {
@@ -31,6 +36,10 @@ test("rejects durations that are not whole positive minutes", () => {
       RangeError,
     );
   }
+  assert.throws(
+    () => quoteChargingSession({ asset: CKB_ASSET, mode: "fixed-time", requestedMinutes: MAX_REQUESTED_MINUTES + 1 }),
+    /cannot exceed/,
+  );
 });
 
 test("formats base units with the asset name", () => {

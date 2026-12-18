@@ -329,6 +329,18 @@
 
 .overlay .time span { font-size: clamp(25px, 6vh, 52px); }
 
+.overlayTimers {
+  display: flex;
+  justify-content: center;
+  gap: clamp(12px, 5vw, 32px);
+  max-width: calc(100vw - 24px);
+}
+
+.overlay .overlayTimers .time + .time {
+  border-left: 1px solid #b7e5d538;
+  padding-left: clamp(12px, 5vw, 32px);
+}
+
 .overlayStatus {
   position: absolute;
   inset: 100% 0 auto;

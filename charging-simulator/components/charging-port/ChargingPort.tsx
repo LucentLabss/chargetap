@@ -11,7 +11,12 @@ export type ChargingPortProps = {
   /** ISO 8601 with timezone, Unix milliseconds, or null before settlement. */
   paidUntil: string | number | null;
   mode: ChargingMode;
+  startedAtEpochMs?: number | null;
+  requestedMinutes?: number | null;
+  paidMinutes?: number;
   onStop: () => void;
+  onBatteryFull?: () => void;
+  onBatteryLevelChange?: (level: number) => void;
   onAddMinute?: () => void;
   stopped?: boolean;
   renewalPending?: boolean;
@@ -35,26 +40,50 @@ function BatteryGauge({ level }: { level: number }) {
   );
 }
 
-function PaidTime({ seconds }: { seconds: number }) {
+function ChargingTimer({ seconds, label }: { seconds: number; label: string }) {
   const minutes = Math.floor(seconds / 60);
   const time = [minutes, seconds % 60].map((part) => String(part).padStart(2, "0")).join(":");
   return (
     <div className={styles.time}>
-      <span role="timer" aria-label="Paid time remaining">{time}</span>
-      Paid time remaining
+      <span role="timer" aria-label={label}>{time}</span>
+      {label}
     </div>
   );
 }
 
 export const ChargingPort = forwardRef<ChargingPortHandle, ChargingPortProps>(
-  function ChargingPort({ paidUntil, mode, onStop, onAddMinute, stopped, renewalPending, children }, ref) {
+  function ChargingPort({
+    paidUntil, mode, startedAtEpochMs, requestedMinutes, paidMinutes,
+    onStop, onAddMinute, onBatteryFull, onBatteryLevelChange, stopped, renewalPending, children,
+  }, ref) {
     const { enableAudio, chime } = useChime();
     useImperativeHandle(ref, () => ({ enableAudio }), [enableAudio]);
-    const { level, seconds } = usePort(paidUntil, chime);
-    const on = seconds > 0;
+    const { level, seconds, paidClockEpochMs, batteryReady } = usePort(paidUntil);
+    const batteryFull = mode !== "tap-to-extend" && batteryReady && level === 100;
+    const on = seconds > 0 && !batteryFull && !(mode === "continuous" && stopped);
+    const billsByMinute = mode !== "tap-to-extend";
+    const currentMinute = on ? (seconds - 1) % 60 + 1 : 0;
+    const elapsed = startedAtEpochMs == null ? null : Math.max(0, Math.floor((paidClockEpochMs - startedAtEpochMs) / 1000));
+    // A gap between payments does not use up a fixed-time session's purchased minutes.
+    const charged = elapsed === null || paidMinutes === undefined ? elapsed : Math.min(elapsed, Math.max(0, paidMinutes * 60 - seconds));
+    const fixedRemaining = requestedMinutes == null || charged === null ? null : Math.max(0, requestedMinutes * 60 - charged);
+    const reportedFull = useRef(false);
     const dialogRef = useRef<HTMLDialogElement>(null);
     const telemetryRef = useRef<HTMLDivElement>(null);
     const cableRef = useRef<HTMLDivElement>(null);
+
+    useEffect(() => {
+      if (batteryReady) onBatteryLevelChange?.(level);
+    }, [batteryReady, level, onBatteryLevelChange]);
+
+    useEffect(() => {
+      if (!batteryFull || paidUntil === null) {
+        reportedFull.current = false;
+      } else if (!reportedFull.current && onBatteryFull) {
+        reportedFull.current = true;
+        onBatteryFull();
+      }
+    }, [batteryFull, paidUntil, onBatteryFull]);
 
     useEffect(() => {
       const dialog = dialogRef.current;
@@ -64,6 +93,7 @@ export const ChargingPort = forwardRef<ChargingPortHandle, ChargingPortProps>(
         if (!dialog.open) {
           dialog.showModal();
           telemetryRef.current?.focus({ preventScroll: true });
+          chime();
         }
         return;
       }
@@ -82,7 +112,7 @@ export const ChargingPort = forwardRef<ChargingPortHandle, ChargingPortProps>(
         if (!cancelled) dialog.close();
       });
       return () => { cancelled = true; };
-    }, [on]);
+    }, [on, chime]);
 
     function addMinute() {
       enableAudio();
@@ -106,7 +136,7 @@ export const ChargingPort = forwardRef<ChargingPortHandle, ChargingPortProps>(
                 <div className={styles.screen}>
                   <BatteryGauge level={level} />
                   <span className={styles.state}>{on ? "Charging" : "Standby"}</span>
-                  <PaidTime seconds={seconds} />
+                  <ChargingTimer seconds={on ? seconds : 0} label="Paid time remaining" />
                 </div>
               </div>
             </div>
@@ -121,9 +151,20 @@ export const ChargingPort = forwardRef<ChargingPortHandle, ChargingPortProps>(
           </div>
           <div className={styles.telemetry} ref={telemetryRef} tabIndex={-1}>
             <BatteryGauge level={level} />
-            <PaidTime seconds={seconds} />
+            <div className={styles.overlayTimers}>
+              {mode === "continuous" && elapsed !== null && (
+                <ChargingTimer seconds={elapsed} label="Elapsed time" />
+              )}
+              {mode === "fixed-time" && fixedRemaining !== null && (
+                <ChargingTimer seconds={fixedRemaining} label="Session time remaining" />
+              )}
+              <ChargingTimer seconds={billsByMinute ? currentMinute : on ? seconds : 0}
+                label={billsByMinute ? "Current paid minute" : "Paid time remaining"} />
+            </div>
             <div className={styles.overlayStatus} role="status">
-              {!on ? "Paid time expired" : stopped ? "Stopping at expiry" : renewalPending ? "Payment pending" : ""}
+              {batteryFull ? "Battery full" : !on
+                ? stopped ? "Charging stopped" : "Paid time expired"
+                : stopped ? "Stopping at expiry" : renewalPending ? "Payment pending" : ""}
             </div>
           </div>
           <div className={styles.overlayActions}>

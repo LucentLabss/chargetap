@@ -36,6 +36,7 @@ type SerializedSession = {
     initialCharge: string;
     channelFundingAmount: string;
   };
+  batteryMinutes?: number;
   paidUntilEpochMs: number | null;
   paidMinutes: number;
   totalCharged: string;
@@ -101,6 +102,7 @@ function serializeRecord(record: SessionRecord): string {
       initialCharge: record.quote.initialCharge.toString(),
       channelFundingAmount: record.quote.channelFundingAmount.toString(),
     },
+    batteryMinutes: record.batteryMinutes,
     paidUntilEpochMs: record.paidUntilEpochMs,
     paidMinutes: record.paidMinutes,
     totalCharged: record.totalCharged.toString(),
@@ -167,6 +169,7 @@ function deserializeRecord(jsonText: string): SessionRecord {
       initialCharge: BigInt(raw.quote.initialCharge),
       channelFundingAmount: BigInt(raw.quote.channelFundingAmount),
     },
+    batteryMinutes: raw.batteryMinutes,
     paidUntilEpochMs: raw.paidUntilEpochMs,
     paidMinutes: raw.paidMinutes,
     totalCharged: BigInt(raw.totalCharged),

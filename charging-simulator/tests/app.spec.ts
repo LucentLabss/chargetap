@@ -27,7 +27,7 @@ test("a username can be saved and a taken one is refused", async ({ page }) => {
   await expect(input).toHaveValue("alex_99");
 });
 
-test("a passcode locks the app on launch and the right code opens it", async ({ page }) => {
+test("the passcode locks on launch and after five minutes away, with a grace period between tabs", async ({ page }) => {
   await installFiberFake(page);
   await page.goto("/settings");
   await page.getByRole("button", { name: "Turn on passcode" }).click();
@@ -44,6 +44,25 @@ test("a passcode locks the app on launch and the right code opens it", async ({ 
   for (const digit of "123456") await lock.getByRole("button", { name: digit, exact: true }).click();
   await expect(lock).toBeHidden();
   await expect(page.getByRole("heading", { name: "Settings" })).toBeVisible();
+
+  await page.clock.install();
+  const setVisibility = (visibility: DocumentVisibilityState) => page.evaluate((value) => {
+    Object.defineProperty(document, "visibilityState", { configurable: true, value });
+    document.dispatchEvent(new Event("visibilitychange"));
+  }, visibility);
+
+  for (const msAway of [90_000, 240_000]) {
+    await setVisibility("hidden");
+    await page.clock.fastForward(msAway);
+    await setVisibility("visible");
+    await expect(page.getByRole("heading", { name: "Settings" })).toBeVisible();
+    await expect(lock).toBeHidden();
+  }
+
+  await setVisibility("hidden");
+  await page.clock.fastForward(300_000);
+  await setVisibility("visible");
+  await expect(lock).toBeVisible();
 });
 
 test("the recovery key needs the passcode once one is set", async ({ page }) => {

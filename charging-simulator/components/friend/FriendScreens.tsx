@@ -13,6 +13,7 @@ import {
 } from "@fiber/wallet";
 import { BackLink } from "../app-shell/BackLink";
 import { Icon } from "../app-shell/Icon";
+import { ChargingDuration, getRequestedMinutes } from "../charge/ChargingDuration";
 import type { ChargingMode } from "../charging-port/ChargingPort";
 import { useFiberNode } from "../../lib/fiber-node/FiberNodeProvider";
 import { formatTime } from "../../lib/format";
@@ -92,7 +93,8 @@ export function NewFriendSessionScreen() {
   const [booths, setBooths] = useState<ChargingBoothView[]>([{ id: "booth-a", label: "Booth A", routed: false }]);
   const [boothId, setBoothId] = useState("booth-a");
   const [mode, setMode] = useState<ChargingMode>("tap-to-extend");
-  const [minutes, setMinutes] = useState(1);
+  const [startingMinutes, setStartingMinutes] = useState(1);
+  const [fixedMinutes, setFixedMinutes] = useState("1");
   const [assetId, setAssetId] = useState(CKB_ASSET.id);
   const check = useUsernameCheck(friendUsername);
 
@@ -111,21 +113,23 @@ export function NewFriendSessionScreen() {
   }, []);
 
   const asset = findChargingAssetById(assetId) ?? CKB_ASSET;
-  const quote = quoteChargingSession({ asset, mode, requestedMinutes: minutes });
+  const requestedMinutes = getRequestedMinutes(mode, fixedMinutes, startingMinutes);
+  const quote = requestedMinutes === null ? null : quoteChargingSession({ asset, mode, requestedMinutes });
   const walletReady = state.phase === "ready" && balances !== null;
   const availableFunds = balances?.availableByAssetId[asset.id] ?? 0n;
   const openChannelFunds = balances?.inChannelByAssetId[asset.id] ?? 0n;
-  const shortfall = openChannelFunds >= quote.initialCharge || availableFunds >= quote.channelFundingAmount
+  const shortfall = quote === null || openChannelFunds >= quote.initialCharge || availableFunds >= quote.channelFundingAmount
     ? 0n
     : quote.channelFundingAmount - availableFunds;
   const busy = snapshot.paymentPending || (snapshot.paidUntilEpochMs !== null && !snapshot.paidTimeExpired);
 
   function start() {
+    if (requestedMinutes === null) return;
     if (shortfall > 0n) {
       router.push(`/wallet?asset=${asset.id}&shortfall=${shortfall.toString()}`);
       return;
     }
-    void actions.startSession({ mode, requestedMinutes: minutes, asset, boothId, beneficiaryUsername: normalizeHandle(friendUsername) });
+    void actions.startSession({ mode, requestedMinutes, asset, boothId, beneficiaryUsername: normalizeHandle(friendUsername) });
     router.push("/charge/friend/session");
   }
 
@@ -150,21 +154,15 @@ export function NewFriendSessionScreen() {
             {MODES.map(({ value, label }) => <option key={value} value={value}>{label}</option>)}
           </select>
         </label>
-        <fieldset>
-          <legend>Starting time</legend>
-          <div className="durations">
-            {[1, 3, 5].map((value) => (
-              <button key={value} aria-pressed={minutes === value} onClick={() => setMinutes(value)}>{value} min</button>
-            ))}
-          </div>
-        </fieldset>
+        <ChargingDuration mode={mode} fixedMinutes={fixedMinutes} setFixedMinutes={setFixedMinutes}
+          startingMinutes={startingMinutes} setStartingMinutes={setStartingMinutes} disabled={busy} />
         <label className="mode">
           Pay with
           <select value={assetId} onChange={(event) => setAssetId(event.target.value)}>
             {ACCEPTED_CHARGING_ASSETS.map(({ id, displayName }) => <option key={id} value={id}>{displayName}</option>)}
           </select>
         </label>
-        <button className="primary start" disabled={check !== "valid" || !walletReady || busy} onClick={start}>
+        <button className="primary start" disabled={check !== "valid" || !walletReady || busy || requestedMinutes === null} onClick={start}>
           <Icon name="bolt" />Start
         </button>
         <p className="hint">
@@ -172,8 +170,8 @@ export function NewFriendSessionScreen() {
           {busy ? "Finish your current session first." : walletReady ? "Your wallet pays. They charge." : "Starting your wallet…"}
         </p>
         <div className="details">
-          <div className="row"><span>Quote</span><strong>{formatAssetAmount(quote.initialCharge, asset)}</strong></div>
-          <div className="row"><span>Channel deposit</span><strong>{formatAssetAmount(quote.channelFundingAmount, asset)}</strong></div>
+          <div className="row"><span>{mode === "tap-to-extend" ? "Quote" : "Per minute"}</span><strong>{quote ? formatAssetAmount(quote.initialCharge, asset) : "—"}</strong></div>
+          <div className="row"><span>Channel deposit</span><strong>{quote ? formatAssetAmount(quote.channelFundingAmount, asset) : "—"}</strong></div>
         </div>
       </section>
     </div>
@@ -185,7 +183,8 @@ export function FriendSessionScreen() {
   const isFriendSession = snapshot.beneficiaryUsername !== null || snapshot.paymentPending;
   const active = snapshot.paidUntilEpochMs !== null && !snapshot.paidTimeExpired;
   const asset = CKB_ASSET;
-  const status = snapshot.failureMessage ? "Failed" : snapshot.paymentPending ? "Payment pending" : snapshot.paidTimeExpired ? "Time expired" :
+  const status = snapshot.failureMessage ? "Failed" : snapshot.stopped && !active ? "Charging stopped" :
+    snapshot.paymentPending ? "Payment pending" : snapshot.paidTimeExpired ? "Time expired" :
     snapshot.stopped ? "Stopped · using paid time" : active ? "Charging" : "Awaiting payment";
 
   return (
@@ -215,8 +214,10 @@ export function FriendSessionScreen() {
           <div className="actions" style={{ marginTop: 18 }}>
             <button type="button" className="secondary" disabled={snapshot.stopped || (!active && !snapshot.paymentPending)}
               onClick={() => void actions.stopFutureCharges()}>Stop paying</button>
-            <button type="button" className="secondary" disabled={!active || snapshot.stopped || snapshot.paymentPending}
-              onClick={() => void actions.extendByOneMinute()}>Add 1 minute</button>
+            {snapshot.mode === "tap-to-extend" && (
+              <button type="button" className="secondary" disabled={!active || snapshot.stopped || snapshot.paymentPending}
+                onClick={() => void actions.extendByOneMinute()}>Add 1 minute</button>
+            )}
           </div>
         </section>
       )}

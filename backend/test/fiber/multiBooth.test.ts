@@ -250,9 +250,10 @@ test("3-node Option B flow: Booth A minute 1 + renewal, Stop, then Booth B from 
     assert.equal(viewA.paidMinutes, 2);
     assert.equal(viewA.payments.length, 2);
 
-    // 3. Stop Booth A and let paid time expire
-    await service.stopSession(ACCOUNT_ID, viewA.sessionId);
-    mock.timers.tick(120_000);
+    // 3. Stop Booth A and reuse the channel before the idle close.
+    const stopped = await service.stopSession(ACCOUNT_ID, viewA.sessionId);
+    assert.equal(stopped.paidUntilEpochMs, Date.now());
+    mock.timers.tick(30_000);
     for (let i = 0; i < 10; i++) await new Promise<void>((r) => setImmediate(r));
 
     // Simulate backend restart before Booth B session
