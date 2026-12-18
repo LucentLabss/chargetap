@@ -1,5 +1,8 @@
+import net from "node:net";
 import path from "node:path";
 import type { NextConfig } from "next";
+
+net.setDefaultAutoSelectFamilyAttemptTimeout(5_000);
 
 const chargingApiUrl = process.env.CHARGING_API_URL ?? "http://127.0.0.1:4000";
 
