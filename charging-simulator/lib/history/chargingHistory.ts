@@ -8,6 +8,7 @@ export type ChargingHistoryRecord = {
   paidMinutes: number;
   totalCharged: string;
   status: ChargingHistoryStatus;
+  fundingTransactionHash?: string;
 };
 
 export type ChargingUsageSummary = {
@@ -18,6 +19,8 @@ export type ChargingUsageSummary = {
 
 const CHARGING_HISTORY_STORAGE_KEY = "chargetap.charging-history.v1";
 const MAX_STORED_RECORDS = 200;
+
+export const EXPLORER_TRANSACTION_URL = "https://testnet.explorer.nervos.org/transaction/";
 
 export type ChargingHistoryStorage = Pick<Storage, "getItem" | "setItem">;
 

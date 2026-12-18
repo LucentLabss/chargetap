@@ -5,7 +5,10 @@ import { Icon } from "../app-shell/Icon";
 import { useProfile } from "../../lib/profile/ProfileProvider";
 
 const USERNAME_PATTERN = /^[a-z0-9_]{3,20}$/;
-const LOOKUP_DEBOUNCE_MS = 350;
+const LOOKUP_DEBOUNCE_MS = 120;
+
+const lookupCache = new Map<string, { exists: boolean; at: number }>();
+const LOOKUP_CACHE_TTL_MS = 15_000;
 
 export type UsernameCheck = "empty" | "malformed" | "checking" | "valid" | "invalid" | "unreachable";
 
@@ -21,10 +24,18 @@ export function useUsernameCheck(value: string): UsernameCheck {
   useEffect(() => {
     if (!profileApi || !USERNAME_PATTERN.test(handle)) return;
     let cancelled = false;
+    const cached = lookupCache.get(handle);
+    if (cached && Date.now() - cached.at < LOOKUP_CACHE_TTL_MS) {
+      queueMicrotask(() => { if (!cancelled) setResult({ handle, exists: cached.exists }); });
+      return () => { cancelled = true; };
+    }
     const timer = setTimeout(() => {
       profileApi
         .usernameExists(handle)
-        .then((exists) => { if (!cancelled) setResult({ handle, exists }); })
+        .then((exists) => {
+          lookupCache.set(handle, { exists, at: Date.now() });
+          if (!cancelled) setResult({ handle, exists });
+        })
         .catch(() => { if (!cancelled) setResult("unreachable"); });
     }, LOOKUP_DEBOUNCE_MS);
     return () => { cancelled = true; clearTimeout(timer); };

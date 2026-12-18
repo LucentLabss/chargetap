@@ -10,3 +10,4 @@ export * from "./channel/walletNodeGateway.ts";
 export type * from "./charging/contract.ts";
 export * from "./channel/onChainHistory.ts";
 export * from "./channel/ownChannelBalances.ts";
+export * from "./channel/channelFundingTransaction.ts";

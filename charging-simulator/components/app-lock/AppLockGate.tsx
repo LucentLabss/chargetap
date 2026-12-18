@@ -4,7 +4,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import { clearPasscode, hasPasscode, setPasscode, verifyPasscode } from "../../lib/app-lock/passcode";
 import { LockScreen } from "./LockScreen";
 
-const RELOCK_AFTER_HIDDEN_MS = 60_000;
+const RELOCK_AFTER_HIDDEN_MS = 5 * 60_000;
 const MAX_ATTEMPTS_BEFORE_COOLDOWN = 5;
 const COOLDOWN_MS = 30_000;
 

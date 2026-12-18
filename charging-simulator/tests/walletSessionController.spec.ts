@@ -13,8 +13,8 @@ const ACCOUNT_ID = "account-under-test";
 const SHANNONS_PER_CKB = 100_000_000n;
 const ONE_MINUTE_MS = 60_000;
 
-function createWalletHarness(options: { serviceClockOffsetMs?: number } = {}) {
-  const network = createFakeFiberNetwork({ [CKB_ASSET.id]: 1000n * SHANNONS_PER_CKB });
+function createWalletHarness(options: { serviceClockOffsetMs?: number; walletCkb?: bigint } = {}) {
+  const network = createFakeFiberNetwork({ [CKB_ASSET.id]: (options.walletCkb ?? 1000n) * SHANNONS_PER_CKB });
   const service = createChargingService({
     merchantGateway: network.merchantGateway,
     sessionStore: createInMemorySessionStore(),
@@ -67,8 +67,8 @@ test("carries a session from the wallet's first tap to paid time", async () => {
 });
 
 test("surfaces a wallet that cannot fund the channel", async () => {
-  const { controller, snapshot, dispose } = createWalletHarness();
-  await controller.startSession({ mode: "continuous", requestedMinutes: 2000, asset: CKB_ASSET });
+  const { controller, snapshot, dispose } = createWalletHarness({ walletCkb: 100n });
+  await controller.startSession({ mode: "continuous", requestedMinutes: 60, asset: CKB_ASSET });
   expect(snapshot().failureMessage).toMatch(/insufficient/i);
   expect(snapshot().paymentPending).toBe(false);
   expect(snapshot().paidUntilEpochMs).toBeNull();

@@ -2,13 +2,15 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type CSSProperties } from "react";
 import {
   ACCEPTED_CHARGING_ASSETS,
   CKB_ASSET,
   findChargingAssetById,
   formatAssetAmount,
+  MAX_REQUESTED_MINUTES,
   quoteChargingSession,
+  readLatestChannelFundingTransactionHash,
   type ChannelPhase,
   type ChargingBoothView,
 } from "@fiber/wallet";
@@ -16,7 +18,7 @@ import { Icon } from "../app-shell/Icon";
 import { Select } from "../select/Select";
 import { ChargingPort, type ChargingMode, type ChargingPortHandle } from "../charging-port/ChargingPort";
 import { useFiberNode } from "../../lib/fiber-node/FiberNodeProvider";
-import { upsertChargingHistoryRecord } from "../../lib/history/chargingHistory";
+import { readChargingHistory, upsertChargingHistoryRecord } from "../../lib/history/chargingHistory";
 import { useProfile } from "../../lib/profile/ProfileProvider";
 import { fetchChargingBooths } from "../../lib/wallet-session/chargingServiceApi";
 import { useChargingSession } from "../../lib/wallet-session/ChargingSessionProvider";
@@ -39,7 +41,7 @@ export function ChargeScreen() {
   const router = useRouter();
   const port = useRef<ChargingPortHandle>(null);
   const sessionStartedAtMs = useRef(new Map<string, number>());
-  const { state, balances, refreshBalances } = useFiberNode();
+  const { state, balances, refreshBalances, nodeRpcClient } = useFiberNode();
   const { snapshot: rawSnapshot, actions } = useChargingSession();
   const snapshot = rawSnapshot.beneficiaryUsername === null ? rawSnapshot : INITIAL_CHARGING_SESSION_SNAPSHOT;
   const friendSessionActive = rawSnapshot.beneficiaryUsername !== null && (rawSnapshot.paymentPending || (rawSnapshot.paidUntilEpochMs !== null && !rawSnapshot.paidTimeExpired));
@@ -71,7 +73,8 @@ export function ChargeScreen() {
   const sponsored = sponsoredSessions.find((candidate) => candidate.paidUntilEpochMs !== null && candidate.paidUntilEpochMs > Date.now());
 
   const asset = findChargingAssetById(assetId) ?? CKB_ASSET;
-  const quote = quoteChargingSession({ asset, mode, requestedMinutes: minutes });
+  const requestedMinutes = mode === "continuous" ? 1 : minutes;
+  const quote = quoteChargingSession({ asset, mode, requestedMinutes });
   const { paidUntilEpochMs: paidUntil, paymentPending: pending, stopped, paidTimeExpired: expired } = snapshot;
   const active = paidUntil !== null && !expired;
   const sessionInProgress = active || pending;
@@ -87,16 +90,27 @@ export function ChargeScreen() {
     if (snapshot.sessionId === null || snapshot.paidMinutes === 0) return;
     const startedAtMs = sessionStartedAtMs.current.get(snapshot.sessionId) ?? Date.now();
     sessionStartedAtMs.current.set(snapshot.sessionId, startedAtMs);
-    upsertChargingHistoryRecord(window.localStorage, {
-      sessionId: snapshot.sessionId,
-      startedAtMs,
-      mode,
-      assetId,
-      paidMinutes: snapshot.paidMinutes,
-      totalCharged: snapshot.totalCharged.toString(),
-      status: expired ? "completed" : "active",
-    });
-  }, [snapshot.sessionId, snapshot.paidMinutes, snapshot.totalCharged, expired, mode, assetId]);
+    const sessionId = snapshot.sessionId;
+    const save = (fundingTransactionHash: string | undefined) =>
+      upsertChargingHistoryRecord(window.localStorage, {
+        sessionId,
+        startedAtMs,
+        mode,
+        assetId,
+        paidMinutes: snapshot.paidMinutes,
+        totalCharged: snapshot.totalCharged.toString(),
+        status: expired ? "completed" : "active",
+        ...(fundingTransactionHash ? { fundingTransactionHash } : {}),
+      });
+    const known = readChargingHistory(window.localStorage).find((record) => record.sessionId === sessionId)?.fundingTransactionHash;
+    save(known);
+    if (known || !nodeRpcClient) return;
+    let cancelled = false;
+    void readLatestChannelFundingTransactionHash(nodeRpcClient)
+      .then((hash) => { if (!cancelled && hash) save(hash); })
+      .catch(() => undefined);
+    return () => { cancelled = true; };
+  }, [snapshot.sessionId, snapshot.paidMinutes, snapshot.totalCharged, expired, mode, assetId, nodeRpcClient]);
 
   useEffect(() => {
     void refreshBalances().catch(() => undefined);
@@ -108,7 +122,7 @@ export function ChargeScreen() {
       return;
     }
     port.current?.enableAudio();
-    void actions.startSession({ mode, requestedMinutes: minutes, asset, boothId });
+    void actions.startSession({ mode, requestedMinutes, asset, boothId });
   }
 
   function reset() {
@@ -163,15 +177,19 @@ export function ChargeScreen() {
               onChange={(next) => setMode(next as ChargingMode)}
               options={modes.map(({ value, label }) => ({ value, label }))} />
           </div>
-          <fieldset disabled={sessionInProgress}>
-            <legend>Starting time</legend>
-            <div className="durations">
-              {[1, 3, 5].map((value) => (
-                <button key={value} aria-pressed={minutes === value}
-                  onClick={() => setMinutes(value)}>{value} min</button>
-              ))}
+          {mode !== "continuous" && (
+            <div className="mode">
+              <span className="slider-head">
+                <label htmlFor="starting-time">Starting time</label>
+                <output htmlFor="starting-time">{minutes} min</output>
+              </span>
+              <input id="starting-time" className="slider" type="range" min={1} max={MAX_REQUESTED_MINUTES} step={1}
+                value={minutes} disabled={sessionInProgress}
+                style={{ "--fill": `${((minutes - 1) / (MAX_REQUESTED_MINUTES - 1)) * 100}%` } as CSSProperties}
+                onChange={(event) => setMinutes(Number(event.target.value))} />
+              <span className="slider-scale" aria-hidden="true"><span>1</span><span>30</span><span>60</span></span>
             </div>
-          </fieldset>
+          )}
           <div className="mode">
             <span>Pay with</span>
             <Select value={assetId} disabled={sessionInProgress} label="Pay with"
@@ -195,12 +213,12 @@ export function ChargeScreen() {
               <strong>{activeBoothLabel}</strong>
             </div>
             <div className="row">
-              <span>Quote</span>
-              <strong>{formatAssetAmount(quote.initialCharge, asset)}</strong>
+              <span>Rate</span>
+              <strong>{formatAssetAmount(asset.pricePerMinute, asset)} / min</strong>
             </div>
             <div className="row">
-              <span>Channel deposit</span>
-              <strong>{formatAssetAmount(quote.channelFundingAmount, asset)}</strong>
+              <span>Quote · {requestedMinutes} min</span>
+              <strong>{formatAssetAmount(quote.initialCharge, asset)}</strong>
             </div>
             <div className="row">
               <span>Channel</span>

@@ -137,7 +137,7 @@ test("expiry and reset on a small screen with reduced motion", async ({ page }) 
   await page.goto("/charge");
   await expect(page.getByRole("region", { name: "Simulated charging" }).getByText("42%")).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(360);
-  await page.getByRole("button", { name: "3 min" }).click();
+  await page.getByLabel("Starting time").fill("3");
   await page.getByRole("button", { name: "Start", exact: true }).click();
   await page.clock.runFor(2000);
   const overlay = page.getByRole("dialog");
@@ -169,3 +169,15 @@ for (const mode of ["Fixed-time", "Continuous"]) {
     await expect(overlay.getByRole("button", { name: "Add 1 minute" })).toHaveCount(0);
   });
 }
+
+test("the starting time is a slider capped at 60 minutes and Continuous hides it", async ({ page }) => {
+  await page.goto("/charge");
+  const slider = page.getByLabel("Starting time");
+  await expect(slider).toHaveAttribute("max", "60");
+  await slider.fill("45");
+  await expect(page.getByText("Quote · 45 min")).toBeVisible();
+  await page.getByRole("button", { name: "Charging mode" }).click();
+  await page.getByRole("option", { name: "Continuous" }).click();
+  await expect(slider).toHaveCount(0);
+  await expect(page.getByText("Quote · 1 min")).toBeVisible();
+});

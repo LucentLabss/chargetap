@@ -2,7 +2,7 @@
 
 import { CKB_ASSET, findChargingAssetById, formatAssetAmount } from "@fiber/wallet";
 import { formatDateTime, formatMinutes, MODE_LABELS } from "../../lib/format";
-import type { ChargingHistoryRecord } from "../../lib/history/chargingHistory";
+import { EXPLORER_TRANSACTION_URL, type ChargingHistoryRecord } from "../../lib/history/chargingHistory";
 
 export function ChargingList({ records }: { records: ChargingHistoryRecord[] }) {
   return (
@@ -13,7 +13,17 @@ export function ChargingList({ records }: { records: ChargingHistoryRecord[] }) 
           <li key={record.sessionId} className="list-item">
             <div>
               <div className="list-title">{MODE_LABELS[record.mode] ?? record.mode} · {formatMinutes(record.paidMinutes)}</div>
-              <div className="list-meta">{formatDateTime(record.startedAtMs)}</div>
+              <div className="list-meta">
+                {formatDateTime(record.startedAtMs)}
+                {record.fundingTransactionHash && (
+                  <>
+                    {" · "}
+                    <a className="explorer-link" href={EXPLORER_TRANSACTION_URL + record.fundingTransactionHash} target="_blank" rel="noopener noreferrer">
+                      View on explorer
+                    </a>
+                  </>
+                )}
+              </div>
             </div>
             <div className="list-amount">−{formatAssetAmount(BigInt(record.totalCharged), asset)}</div>
           </li>
