@@ -47,10 +47,22 @@ function fiberFakeScript(options: FiberFakeOptions) {
   const MERCHANT = { publicKey: `03${"cd".repeat(32)}`, peerAddress: "/ip4/127.0.0.1/tcp/8228/p2p/QmFakeMerchant" };
 
   type Pending = { actionId: string; type: "open-channel" | "pay-invoice"; [key: string]: unknown };
+  const BOOTHS = [
+    { id: "booth-a", label: "Booth A · Main Campus", routed: true },
+    { id: "booth-b", label: "Booth B · Bus Terminal", routed: true },
+  ];
+
+  type Receipt = {
+    paymentHash: string;
+    minutes: number;
+    amount: string;
+    settledAtEpochMs: number;
+  };
+
   type Session = {
-    id: string; mode: string; assetId: string; paidUntil: number | null; stopped: boolean;
+    id: string; boothId: string; mode: string; assetId: string; paidUntil: number | null; stopped: boolean;
     queuedMinutes: number; invoiceHash: string | null; invoiceAmount: bigint; pending: Pending | null;
-    paidMinutes: number; totalCharged: bigint;
+    paidMinutes: number; totalCharged: bigint; payments: Receipt[];
   };
 
   let ckbBalance = BigInt(options.ckbBalanceShannons);
@@ -67,8 +79,11 @@ function fiberFakeScript(options: FiberFakeOptions) {
 
   function viewOf(session: Session) {
     const phase = session.invoiceHash ? "awaiting-payment" : session.queuedMinutes > 0 ? "preparing" : "idle";
+    const booth = BOOTHS.find((candidate) => candidate.id === session.boothId) ?? BOOTHS[0]!;
     return {
       sessionId: session.id,
+      boothId: booth.id,
+      boothLabel: booth.label,
       beneficiaryUsername: beneficiaryBySession.get(session.id) ?? null,
       mode: session.mode,
       assetId: session.assetId,
@@ -81,6 +96,7 @@ function fiberFakeScript(options: FiberFakeOptions) {
       channelSpendableBalance: channelSpendable === null ? null : channelSpendable.toString(),
       pendingAction: session.pending,
       failureMessage: null,
+      payments: session.payments,
     };
   }
 
@@ -98,6 +114,12 @@ function fiberFakeScript(options: FiberFakeOptions) {
     } else if (session.pending?.type === "pay-invoice" && paymentStatuses.get(session.invoiceHash!) === "Success") {
       channelSpendable = channelSpendable! - session.invoiceAmount;
       channelLocal -= session.invoiceAmount;
+      session.payments.push({
+        paymentHash: session.invoiceHash!,
+        minutes: session.queuedMinutes,
+        amount: session.invoiceAmount.toString(),
+        settledAtEpochMs: Date.now(),
+      });
       session.paidMinutes += session.queuedMinutes;
       session.totalCharged += session.invoiceAmount;
       session.paidUntil = Math.max(Date.now(), session.paidUntil ?? 0) + session.queuedMinutes * 60_000;
@@ -107,15 +129,16 @@ function fiberFakeScript(options: FiberFakeOptions) {
     }
   }
 
-  function startSession(body: { mode: string; requestedMinutes: number; assetId: string }) {
+  function startSession(body: { boothId?: string; mode: string; requestedMinutes: number; assetId: string }) {
     const asset = ASSETS[body.assetId]!;
     const initialCharge = asset.pricePerMinute * BigInt(body.requestedMinutes);
     const deposit = asset.pricePerMinute * BigInt(body.requestedMinutes + EXTENSION_ALLOWANCE_MINUTES[body.mode]!);
     const funding = deposit + asset.reserve > asset.minimumFunding ? deposit + asset.reserve : asset.minimumFunding;
+    const boothId = BOOTHS.some((candidate) => candidate.id === body.boothId) ? body.boothId! : BOOTHS[0]!.id;
     const session: Session = {
-      id: nextId("session"), mode: body.mode, assetId: body.assetId, paidUntil: null, stopped: false,
+      id: nextId("session"), boothId, mode: body.mode, assetId: body.assetId, paidUntil: null, stopped: false,
       queuedMinutes: body.requestedMinutes, invoiceHash: null, invoiceAmount: 0n, pending: null,
-      paidMinutes: 0, totalCharged: 0n,
+      paidMinutes: 0, totalCharged: 0n, payments: [],
     };
     sessions.set(session.id, session);
     if (channelSpendable !== null && channelSpendable >= initialCharge) raiseInvoice(session);
@@ -222,6 +245,7 @@ function fiberFakeScript(options: FiberFakeOptions) {
   const sponsoredSessions: unknown[] = [];
 
   function handleChargingApi(method: string, pathname: string, body: any) {
+    if (pathname === "/api/charging/booths") return respondJson({ booths: BOOTHS });
     if (pathname === "/api/charging/username") {
       if (method === "PUT") {
         const requested = String(body.username).replace(/^@/, "").toLowerCase();
@@ -244,16 +268,21 @@ function fiberFakeScript(options: FiberFakeOptions) {
     }
     if (pathname === "/api/charging/friend-sessions") {
       return respondJson({
-        sessions: [...sessions.values()].filter((candidate) => beneficiaryBySession.has(candidate.id)).map((candidate) => ({
-          sessionId: candidate.id,
-          beneficiaryUsername: beneficiaryBySession.get(candidate.id),
-          assetId: candidate.assetId,
-          mode: candidate.mode,
-          paidMinutes: candidate.paidMinutes,
-          totalCharged: candidate.totalCharged.toString(),
-          paidUntilEpochMs: candidate.paidUntil,
-          stopped: candidate.stopped,
-        })),
+        sessions: [...sessions.values()].filter((candidate) => beneficiaryBySession.has(candidate.id)).map((candidate) => {
+          const booth = BOOTHS.find((b) => b.id === candidate.boothId) ?? BOOTHS[0]!;
+          return {
+            sessionId: candidate.id,
+            boothId: booth.id,
+            boothLabel: booth.label,
+            beneficiaryUsername: beneficiaryBySession.get(candidate.id),
+            assetId: candidate.assetId,
+            mode: candidate.mode,
+            paidMinutes: candidate.paidMinutes,
+            totalCharged: candidate.totalCharged.toString(),
+            paidUntilEpochMs: candidate.paidUntil,
+            stopped: candidate.stopped,
+          };
+        }),
       });
     }
     const session = sessionMatch ? sessions.get(sessionMatch[1]!) : undefined;

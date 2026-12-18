@@ -1,7 +1,15 @@
 import { findChargingAssetById } from "../channel/assets.ts";
 import { quoteChargingSession } from "../channel/quote.ts";
 import type { ChargingAsset, MerchantFiberGateway, MerchantIdentity } from "../channel/types.ts";
-import type { ChannelPhase, ChargingSessionView, FriendSessionView, SessionPhase, SponsoredSessionView, StartSessionRequest } from "./contract.ts";
+import type {
+  ChannelPhase,
+  ChargingBoothView,
+  ChargingSessionView,
+  FriendSessionView,
+  SessionPhase,
+  SponsoredSessionView,
+  StartSessionRequest,
+} from "./contract.ts";
 import { InvalidChargingRequestError, SessionNotFoundError } from "./errors.ts";
 import type { SessionRecord, SessionStore } from "./sessionStore.ts";
 import { createUsernameDirectory, normalizeUsername, type UsernameDirectory } from "./usernameDirectory.ts";
@@ -15,6 +23,7 @@ export type ChargingServiceTiming = {
   channelOpenTimeoutMs: number;
   renewalLeadMs: number;
   invoiceExpirySeconds: number;
+  routingFeeBufferShannons: bigint;
 };
 
 export const DEFAULT_CHARGING_SERVICE_TIMING: ChargingServiceTiming = {
@@ -22,15 +31,41 @@ export const DEFAULT_CHARGING_SERVICE_TIMING: ChargingServiceTiming = {
   channelOpenTimeoutMs: 600_000,
   renewalLeadMs: 15_000,
   invoiceExpirySeconds: 300,
+  routingFeeBufferShannons: 0n,
+};
+
+export type ChargingBoothEndpoint = {
+  id: string;
+  label: string;
+  routed: boolean;
+  invoiceGateway: Pick<MerchantFiberGateway, "createInvoice" | "readInvoiceStatus" | "readIdentity">;
+};
+
+export type ChargingBoothHealth = {
+  id: string;
+  label: string;
+  reachable: boolean;
+  publicKey?: string;
+  error?: string;
+};
+
+export type ChargingServiceHealth = {
+  reachable: boolean;
+  publicKey?: string;
+  error?: string;
+  booths: ChargingBoothHealth[];
 };
 
 export type ChargingService = {
+  listBooths(): ChargingBoothView[];
   startSession(accountId: string, request: StartSessionRequest): Promise<ChargingSessionView>;
   readSession(accountId: string, sessionId: string): Promise<ChargingSessionView>;
   extendSession(accountId: string, sessionId: string): Promise<ChargingSessionView>;
   stopSession(accountId: string, sessionId: string): Promise<ChargingSessionView>;
   listSponsoredSessions(accountId: string): Promise<SponsoredSessionView[]>;
   listFriendSessions(accountId: string): Promise<FriendSessionView[]>;
+  restoreTimers(): Promise<void>;
+  checkHealth(): Promise<ChargingServiceHealth>;
   readonly usernameDirectory: UsernameDirectory;
   dispose(): void;
 };
@@ -54,9 +89,15 @@ function deriveChannelPhase(record: SessionRecord): ChannelPhase {
   return record.channel.state;
 }
 
-function buildView(record: SessionRecord, beneficiaryUsername: string | null): ChargingSessionView {
+function buildView(
+  record: SessionRecord,
+  boothLabel: string,
+  beneficiaryUsername: string | null,
+): ChargingSessionView {
   return {
     sessionId: record.sessionId,
+    boothId: record.boothId,
+    boothLabel,
     beneficiaryUsername,
     mode: record.mode,
     assetId: record.asset.id,
@@ -69,6 +110,7 @@ function buildView(record: SessionRecord, beneficiaryUsername: string | null): C
     channelSpendableBalance: record.channel ? record.channel.spendableBalance.toString() : null,
     pendingAction: record.pendingAction,
     failureMessage: record.failureMessage,
+    payments: record.payments,
   };
 }
 
@@ -78,6 +120,7 @@ function buildIdleCloseKey(record: Pick<SessionRecord, "accountId" | "walletNode
 
 export function createChargingService(dependencies: {
   merchantGateway: MerchantFiberGateway;
+  booths?: readonly ChargingBoothEndpoint[];
   sessionStore: SessionStore;
   usernameDirectory?: UsernameDirectory;
   timing?: Partial<ChargingServiceTiming>;
@@ -86,11 +129,21 @@ export function createChargingService(dependencies: {
   onBackgroundFailure?: (failure: unknown) => void;
 }): ChargingService {
   const { merchantGateway, sessionStore } = dependencies;
+  const boothList: readonly ChargingBoothEndpoint[] =
+    dependencies.booths && dependencies.booths.length > 0
+      ? dependencies.booths
+      : [{ id: "booth-a", label: "Booth A", routed: false, invoiceGateway: merchantGateway }];
+  const boothsById = new Map(boothList.map((booth) => [booth.id, booth]));
+  const defaultBooth = boothList[0]!;
   const usernameDirectory = dependencies.usernameDirectory ?? createUsernameDirectory();
   const timing = { ...DEFAULT_CHARGING_SERVICE_TIMING, ...dependencies.timing };
   const now = dependencies.now ?? Date.now;
   const generateId = dependencies.generateId ?? (() => crypto.randomUUID());
   const onBackgroundFailure = dependencies.onBackgroundFailure ?? ((failure) => console.error(failure));
+
+  function resolveBooth(boothId: string): ChargingBoothEndpoint {
+    return boothsById.get(boothId) ?? defaultBooth;
+  }
 
   const sessionQueues = new Map<string, Promise<void>>();
   const paidTimeTimersBySessionId = new Map<string, PaidTimeTimers>();
@@ -125,6 +178,9 @@ export function createChargingService(dependencies: {
     record.pendingCharge = null;
     record.pendingAction = null;
     record.channelOpenRequestedAtEpochMs = null;
+    if (record.channel?.state === "ready" && (record.paidUntilEpochMs === null || record.paidUntilEpochMs <= now())) {
+      scheduleIdleChannelClose(record);
+    }
   }
 
   function clearPaidTimeTimers(sessionId: string) {
@@ -216,10 +272,11 @@ export function createChargingService(dependencies: {
 
   async function issueInvoice(record: SessionRecord, amount: bigint) {
     const minutes = record.queuedMinutes;
-    const invoice = await merchantGateway.createInvoice({
+    const booth = resolveBooth(record.boothId);
+    const invoice = await booth.invoiceGateway.createInvoice({
       amount,
       asset: record.asset,
-      description: `Charging for ${minutes} minute${minutes === 1 ? "" : "s"}`,
+      description: `${booth.label}: charging for ${minutes} minute${minutes === 1 ? "" : "s"}`,
       expirySeconds: timing.invoiceExpirySeconds,
     });
     record.pendingCharge = { minutes, amount, ...invoice };
@@ -244,8 +301,10 @@ export function createChargingService(dependencies: {
     if (record.pendingAction?.type === "open-channel") record.pendingAction = null;
     if (channel.state !== "ready") return;
 
+    const booth = resolveBooth(record.boothId);
     const chargeAmount = record.asset.pricePerMinute * BigInt(record.queuedMinutes);
-    if (channel.spendableBalance >= chargeAmount) {
+    const requiredBalance = chargeAmount + (booth.routed ? timing.routingFeeBufferShannons : 0n);
+    if (channel.spendableBalance >= requiredBalance) {
       await issueInvoice(record, chargeAmount);
       return;
     }
@@ -256,14 +315,29 @@ export function createChargingService(dependencies: {
   async function settlePendingCharge(record: SessionRecord) {
     const charge = record.pendingCharge;
     if (!charge) return;
-    const status = await merchantGateway.readInvoiceStatus(charge.paymentHash);
+    const booth = resolveBooth(record.boothId);
+    const status = await booth.invoiceGateway.readInvoiceStatus(charge.paymentHash);
     if (status === "paid") {
+      record.payments.push({
+        paymentHash: charge.paymentHash,
+        minutes: charge.minutes,
+        amount: charge.amount.toString(),
+        settledAtEpochMs: now(),
+        ...(record.stopped ? { settledAfterStop: true } : {}),
+      });
       record.pendingCharge = null;
       record.pendingAction = null;
       record.paidMinutes += charge.minutes;
       record.totalCharged += charge.amount;
-      grantPaidMinutes(record, charge.minutes);
       record.channel = await merchantGateway.readChannelWithPeer(record.walletNodePublicKey, record.asset);
+      if (!record.stopped) {
+        grantPaidMinutes(record, charge.minutes);
+      } else if (
+        record.channel?.state === "ready" &&
+        (record.paidUntilEpochMs === null || record.paidUntilEpochMs <= now())
+      ) {
+        scheduleIdleChannelClose(record);
+      }
       return;
     }
     if (status === "cancelled" || status === "expired") {
@@ -291,18 +365,31 @@ export function createChargingService(dependencies: {
       if (!record) throw new SessionNotFoundError();
       await change(record);
       await sessionStore.write(record);
-      return buildView(record, record.beneficiaryAccountId ? (usernameDirectory.findUsername(record.beneficiaryAccountId) ?? null) : null);
+      return buildView(
+        record,
+        resolveBooth(record.boothId).label,
+        record.beneficiaryAccountId ? (usernameDirectory.findUsername(record.beneficiaryAccountId) ?? null) : null,
+      );
     });
   }
 
   return {
     usernameDirectory,
+    listBooths() {
+      return boothList.map(({ id, label, routed }) => ({ id, label, routed }));
+    },
+
     async startSession(accountId, request) {
       const asset = findChargingAssetById(request.assetId);
       if (!asset) throw new InvalidChargingRequestError("assetId is not an accepted charging asset");
       if (!SUPPORTED_CHARGING_MODES.includes(request.mode)) throw new InvalidChargingRequestError("mode is not supported");
       if (!COMPRESSED_PUBLIC_KEY_PATTERN.test(request.walletNodePublicKey ?? "")) {
         throw new InvalidChargingRequestError("walletNodePublicKey must be a compressed public key in hex");
+      }
+      const requestedBoothId = request.boothId?.trim();
+      const booth = requestedBoothId ? boothsById.get(requestedBoothId) : defaultBooth;
+      if (!booth) {
+        throw new InvalidChargingRequestError(`Unknown booth '${requestedBoothId}'`);
       }
       let beneficiaryAccountId: string | null = null;
       if (request.beneficiaryUsername !== undefined && request.beneficiaryUsername !== "") {
@@ -318,6 +405,7 @@ export function createChargingService(dependencies: {
 
       const record: SessionRecord = {
         sessionId: generateId(),
+        boothId: booth.id,
         accountId,
         beneficiaryAccountId,
         walletNodePublicKey: request.walletNodePublicKey,
@@ -334,6 +422,7 @@ export function createChargingService(dependencies: {
         channelOpenRequestedAtEpochMs: null,
         pendingAction: null,
         failureMessage: null,
+        payments: [],
       };
       clearIdleChannelClose(buildIdleCloseKey(record));
       await sessionStore.write(record);
@@ -355,7 +444,18 @@ export function createChargingService(dependencies: {
       updateSession(accountId, sessionId, (record) => {
         record.stopped = true;
         clearTimeout(paidTimeTimersBySessionId.get(sessionId)?.renewal);
-        if (record.pendingCharge === null) record.queuedMinutes = 0;
+        if (record.pendingCharge === null) {
+          record.queuedMinutes = 0;
+          if (record.pendingAction?.type === "open-channel") {
+            record.pendingAction = null;
+          }
+        }
+        if (
+          record.channel?.state === "ready" &&
+          (record.paidUntilEpochMs === null || record.paidUntilEpochMs <= now())
+        ) {
+          scheduleIdleChannelClose(record);
+        }
       }),
 
     async listFriendSessions(accountId) {
@@ -364,6 +464,8 @@ export function createChargingService(dependencies: {
         .sort((first, second) => (second.paidUntilEpochMs ?? 0) - (first.paidUntilEpochMs ?? 0))
         .map((record) => ({
           sessionId: record.sessionId,
+          boothId: record.boothId,
+          boothLabel: resolveBooth(record.boothId).label,
           beneficiaryUsername: record.beneficiaryAccountId ? (usernameDirectory.findUsername(record.beneficiaryAccountId) ?? null) : null,
           assetId: record.asset.id,
           mode: record.mode,
@@ -381,11 +483,72 @@ export function createChargingService(dependencies: {
         .sort((first, second) => (second.paidUntilEpochMs ?? 0) - (first.paidUntilEpochMs ?? 0))
         .map((record) => ({
           sessionId: record.sessionId,
+          boothId: record.boothId,
+          boothLabel: resolveBooth(record.boothId).label,
           sponsorUsername: usernameDirectory.findUsername(record.accountId) ?? null,
           mode: record.mode,
           paidUntilEpochMs: record.paidUntilEpochMs,
           stopped: record.stopped,
         }));
+    },
+
+    async restoreTimers() {
+      const records = await sessionStore.listAll();
+      const currentTime = now();
+      for (const record of records) {
+        if (record.paidUntilEpochMs !== null && record.paidUntilEpochMs > currentTime) {
+          schedulePaidTimeTimers(record);
+        } else if (
+          record.channel?.state === "ready" &&
+          ((record.paidUntilEpochMs !== null && record.paidUntilEpochMs <= currentTime) ||
+            record.stopped ||
+            record.failureMessage !== null)
+        ) {
+          scheduleIdleChannelClose(record);
+        }
+      }
+    },
+
+    async checkHealth() {
+      let hubReachable = false;
+      let hubPublicKey: string | undefined;
+      let hubError: string | undefined;
+      try {
+        const identity = await merchantGateway.readIdentity();
+        hubReachable = true;
+        hubPublicKey = identity.publicKey;
+      } catch (failure) {
+        hubError = describeFailure(failure);
+      }
+
+      const boothChecks = await Promise.all(
+        boothList.map(async (booth): Promise<ChargingBoothHealth> => {
+          try {
+            const identity = await booth.invoiceGateway.readIdentity();
+            return {
+              id: booth.id,
+              label: booth.label,
+              reachable: true,
+              publicKey: identity.publicKey,
+            };
+          } catch (failure) {
+            return {
+              id: booth.id,
+              label: booth.label,
+              reachable: false,
+              error: describeFailure(failure),
+            };
+          }
+        }),
+      );
+
+      const allBoothsReachable = boothChecks.every((b) => b.reachable);
+      return {
+        reachable: hubReachable && allBoothsReachable,
+        ...(hubPublicKey ? { publicKey: hubPublicKey } : {}),
+        ...(hubError ? { error: hubError } : {}),
+        booths: boothChecks,
+      };
     },
 
     dispose() {

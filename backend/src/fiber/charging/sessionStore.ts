@@ -1,4 +1,4 @@
-import type { WalletAction } from "./contract.ts";
+import type { ChargingPaymentReceipt, WalletAction } from "./contract.ts";
 import type { ChargingAsset, ChargingMode, ChargingQuote, PaymentChannel } from "../channel/types.ts";
 
 export type PendingCharge = {
@@ -10,6 +10,7 @@ export type PendingCharge = {
 
 export type SessionRecord = {
   sessionId: string;
+  boothId: string;
   accountId: string;
   beneficiaryAccountId: string | null;
   walletNodePublicKey: string;
@@ -26,6 +27,7 @@ export type SessionRecord = {
   channelOpenRequestedAtEpochMs: number | null;
   pendingAction: WalletAction | null;
   failureMessage: string | null;
+  payments: ChargingPaymentReceipt[];
 };
 
 export type SessionStore = {
@@ -33,6 +35,7 @@ export type SessionStore = {
   write(record: SessionRecord): Promise<void>;
   listByBeneficiary(accountId: string): Promise<SessionRecord[]>;
   listBySponsor(accountId: string): Promise<SessionRecord[]>;
+  listAll(): Promise<SessionRecord[]>;
 };
 
 export function createInMemorySessionStore(): SessionStore {
@@ -54,6 +57,9 @@ export function createInMemorySessionStore(): SessionStore {
       return [...recordsBySessionId.values()]
         .filter((record) => record.beneficiaryAccountId === accountId)
         .map((record) => structuredClone(record));
+    },
+    async listAll() {
+      return [...recordsBySessionId.values()].map((record) => structuredClone(record));
     },
   };
 }

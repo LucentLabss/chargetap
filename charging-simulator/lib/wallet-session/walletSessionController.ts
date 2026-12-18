@@ -3,6 +3,7 @@ import {
   type ChannelPhase,
   type ChargingAsset,
   type ChargingMode,
+  type ChargingPaymentReceipt,
   type ChargingServiceApi,
   type ChargingSessionView,
   type WalletAction,
@@ -11,6 +12,8 @@ import {
 
 export type ChargingSessionSnapshot = {
   sessionId: string | null;
+  boothId: string | null;
+  boothLabel: string | null;
   beneficiaryUsername: string | null;
   paidMinutes: number;
   totalCharged: bigint;
@@ -21,6 +24,7 @@ export type ChargingSessionSnapshot = {
   channelPhase: ChannelPhase;
   channelSpendableBalance: bigint | null;
   failureMessage: string | null;
+  payments: ChargingPaymentReceipt[];
 };
 
 export type WalletSessionTiming = {
@@ -35,6 +39,8 @@ export const DEFAULT_WALLET_SESSION_TIMING: WalletSessionTiming = {
 
 export const INITIAL_CHARGING_SESSION_SNAPSHOT: ChargingSessionSnapshot = {
   sessionId: null,
+  boothId: null,
+  boothLabel: null,
   beneficiaryUsername: null,
   paidMinutes: 0,
   totalCharged: 0n,
@@ -45,10 +51,11 @@ export const INITIAL_CHARGING_SESSION_SNAPSHOT: ChargingSessionSnapshot = {
   channelPhase: "none",
   channelSpendableBalance: null,
   failureMessage: null,
+  payments: [],
 };
 
 export type WalletSessionController = {
-  startSession(request: { mode: ChargingMode; requestedMinutes: number; asset: ChargingAsset; beneficiaryUsername?: string }): Promise<void>;
+  startSession(request: { mode: ChargingMode; requestedMinutes: number; asset: ChargingAsset; boothId?: string; beneficiaryUsername?: string }): Promise<void>;
   extendByOneMinute(): Promise<void>;
   stopFutureCharges(): Promise<void>;
   reset(): void;
@@ -95,6 +102,8 @@ export function createWalletSessionController(dependencies: {
     const sessionBusy = startingSession || (view !== null && view.phase !== "idle");
     return {
       sessionId: view?.sessionId ?? null,
+      boothId: view?.boothId ?? null,
+      boothLabel: view?.boothLabel ?? null,
       beneficiaryUsername: view?.beneficiaryUsername ?? null,
       paidMinutes: view?.paidMinutes ?? 0,
       totalCharged: BigInt(view?.totalCharged ?? "0"),
@@ -104,6 +113,7 @@ export function createWalletSessionController(dependencies: {
       paidTimeExpired: paidUntilEpochMs !== null && paidUntilEpochMs <= Date.now(),
       ...retainedChannel,
       failureMessage: walletFailure ?? view?.failureMessage ?? null,
+      payments: view?.payments ?? [],
     };
   }
 
@@ -213,7 +223,7 @@ export function createWalletSessionController(dependencies: {
   }
 
   return {
-    async startSession({ mode, requestedMinutes, asset, beneficiaryUsername }) {
+    async startSession({ mode, requestedMinutes, asset, boothId, beneficiaryUsername }) {
       generation += 1;
       const startGeneration = generation;
       wakeUpPolling?.();
@@ -227,6 +237,7 @@ export function createWalletSessionController(dependencies: {
           mode,
           requestedMinutes,
           assetId: asset.id,
+          ...(boothId ? { boothId } : {}),
           ...(beneficiaryUsername ? { beneficiaryUsername } : {}),
         });
         if (!isCurrent(startGeneration)) return;

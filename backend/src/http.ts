@@ -19,7 +19,7 @@ function writeJson(
   res.writeHead(statusCode, {
     "content-type": "application/json; charset=utf-8",
     "access-control-allow-origin": corsOrigin,
-    "access-control-allow-methods": "GET,POST,OPTIONS",
+    "access-control-allow-methods": "GET,POST,PUT,DELETE,OPTIONS",
     "access-control-allow-headers": `content-type,${ACCOUNT_ID_HEADER}`,
     "cache-control": "no-store",
   });
@@ -69,7 +69,7 @@ export function createHttpServer(
       if (method === "OPTIONS") {
         res.writeHead(204, {
           "access-control-allow-origin": config.corsOrigin,
-          "access-control-allow-methods": "GET,POST,OPTIONS",
+          "access-control-allow-methods": "GET,POST,PUT,DELETE,OPTIONS",
           "access-control-allow-headers": `content-type,${ACCOUNT_ID_HEADER}`,
           "access-control-max-age": "86400",
         });
@@ -98,8 +98,32 @@ export function createHttpServer(
       }
 
       if (method === "GET" && pathname === "/health") {
+        if (chargingApi) {
+          const merchantHealth = await chargingApi.checkHealth();
+          writeJson(
+            res,
+            merchantHealth.reachable ? 200 : 503,
+            {
+              ok: merchantHealth.reachable,
+              charging: {
+                enabled: true,
+                ...merchantHealth,
+              },
+            },
+            config.corsOrigin,
+          );
+          return;
+        }
         const health = await service.health();
-        writeJson(res, health.ok ? 200 : 503, health, config.corsOrigin);
+        writeJson(
+          res,
+          health.ok ? 200 : 503,
+          {
+            ...health,
+            charging: { enabled: false },
+          },
+          config.corsOrigin,
+        );
         return;
       }
 

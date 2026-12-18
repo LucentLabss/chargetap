@@ -1,4 +1,17 @@
-import type { ChargingServiceApi, ChargingSessionView } from "@fiber/wallet";
+import type { ChargingBoothView, ChargingServiceApi, ChargingSessionView } from "@fiber/wallet";
+
+const DEFAULT_BOOTHS: ChargingBoothView[] = [{ id: "booth-a", label: "Booth A", routed: false }];
+
+export async function fetchChargingBooths(basePath: string): Promise<ChargingBoothView[]> {
+  try {
+    const response = await fetch(`${basePath}/booths`, { cache: "no-store" });
+    if (!response.ok) return DEFAULT_BOOTHS;
+    const body = (await response.json()) as { booths?: ChargingBoothView[] };
+    return Array.isArray(body.booths) && body.booths.length > 0 ? body.booths : DEFAULT_BOOTHS;
+  } catch {
+    return DEFAULT_BOOTHS;
+  }
+}
 
 export const ACCOUNT_ID_HEADER = "x-chargetap-account-id";
 

@@ -4,24 +4,25 @@ Pay for phone charging by the minute. Use one balance across participating booth
 
 | Part | Folder | What it is |
 | --- | --- | --- |
-| Merchant Fiber node | `compose.yml`, `fiber-node/` | The booth owner's Fiber node (`nervos/fiber:0.10.1`, testnet). Users open channels to it and pay it per minute. |
-| Backend | [backend](backend/README.md) | Node.js server. `src/fiber` is the charging service: quotes, channel and invoice checks on the merchant node, `paidUntil`, renewals, idle close, usernames and friend sessions, served under `/api/charging`. |
-| App | [charging-simulator](charging-simulator/README.md) | Next.js installable PWA. The user's wallet is a Fiber node running in their browser (WASM), so the funds stay in the user's custody. |
+| Fiber Router & Booth nodes | `compose.yml`, `fiber-node/`, `fiber-booth-a/`, `fiber-booth-b/` | Three `nervos/fiber:0.10.1` testnet nodes: the **Router** (`fiber-node`, RPC `8227`, public p2p `8228`), **Booth A** (`fiber-booth-a`, RPC `8237`), and **Booth B** (`fiber-booth-b`, RPC `8247`). |
+| Backend | [backend](backend/README.md) | Node.js server. `src/fiber` runs the charging service: quotes, channel checks on the Router, per-booth invoices & verification, `paidUntil`, renewals, idle close, SQLite persistence, usernames and friend sessions under `/api/charging`. |
+| App | [charging-simulator](charging-simulator/README.md) | Next.js installable PWA. The user's wallet is a Fiber node running in their browser (WASM), so the funds stay in the user's custody. Supports Booth selection and `?booth=` QR deep links. |
 
 ```
  phone / desktop browser                         your machine or server
-┌──────────────────────────┐   /api/charging   ┌───────────────────────┐
-│ ChargeTap PWA            │ ────────────────► │ Backend (port 4000)   │
-│  └ Fiber node in browser │                   │  quotes, sessions     │
-└─────────────┬────────────┘                   └──────────┬────────────┘
-              │ Fiber p2p over WebSocket (wss)            │ JSON-RPC 127.0.0.1:8227
-              ▼                                           ▼
-        ┌──────────────────────────────────────────────────────┐
-        │ Merchant Fiber node (docker, p2p 8228 / rpc 8227)    │
-        └──────────────────────────────────────────────────────┘
+┌──────────────────────────┐   /api/charging   ┌───────────────────────────┐
+│ ChargeTap PWA            │ ────────────────► │ Backend (port 4000)       │
+│  └ Fiber node in browser │                   │  quotes, sessions, booths │
+└─────────────┬────────────┘                   └───┬─────────┬─────────┬───┘
+              │ Fiber p2p (wss)                    │ 8227    │ 8237    │ 8247
+              ▼                                    ▼         ▼         ▼
+        ┌───────────────────┐  public ch   ┌───────────┐   ┌───────────┐
+        │ Router / Hub      ├─────────────►│ Booth A   │   │ Booth B   │
+        │ (p2p 8228)        ├─────────────►└───────────┘   └───────────┘
+        └───────────────────┘  public ch (via Docker LAN)
 ```
 
-How a session works: the backend quotes it, the browser node opens a private one-way channel to the merchant node, then the backend issues one invoice per minute on the merchant node and the browser node pays each one. The backend checks every result on the merchant node and only then moves `paidUntil` forward. When the channel has been idle for a while the backend closes it and the unused balance returns to the user. The wallet never reports success itself.
+How a session works: the backend quotes it, the browser node opens one private one-way channel to the **Router**, then the backend issues invoices on whichever booth the customer selected (**Booth A** or **Booth B**). The browser node pays through the Router over Fiber multi-hop routing using the same channel balance. The backend verifies every payment on the target booth's node and only then moves `paidUntil` forward. When the channel has been idle, the backend closes it and the unused balance returns to the user.
 
 ## Local setup and test guide
 
@@ -35,39 +36,42 @@ This is the exact path used to get a working end-to-end test on testnet, includi
 - A Chromium browser. The WASM node needs `SharedArrayBuffer`, which the app enables through COOP/COEP headers.
 - About 400 testnet CKB in total: roughly 200 for the merchant node and 200 or more for the test wallet.
 
-### 1. Run the merchant Fiber node
+### 1. Run the Router, Booth A, and Booth B Fiber nodes
 
 1. Copy `.env.example` to `.env` and set `FIBER_SECRET_KEY_PASSWORD`.
-2. Put a CKB private key (64 hex characters, no `0x`) in `fiber-node/ckb/key` and run `chmod 600 fiber-node/ckb/key`. Use a throwaway testnet key.
-3. Start the node and check it:
+2. Put distinct throwaway testnet CKB private keys (64 hex characters, no `0x`) in `fiber-node/ckb/key`, `fiber-booth-a/ckb/key`, and `fiber-booth-b/ckb/key`, and run `chmod 600 fiber-*/ckb/key`.
+3. Start all three nodes and check them:
 
 ```sh
 npm run fiber:start
-npm run fiber:status      # wait for "healthy"
-npm run fiber:info        # node_info JSON: pubkey, addresses, default_funding_lock_script
-npm run fiber:logs        # follow the log
+npm run fiber:status      # wait for all 3 to report "healthy"
+npm run fiber:info        # Router node_info JSON
+npm run fiber:info:booth-a
+npm run fiber:info:booth-b
+npm run fiber:logs        # follow Router log
 ```
 
-On the first start the container copies its template to `fiber-node/config.yml`. The whole `fiber-node/` folder is git-ignored because it holds secrets, so **config changes are not in git**. Apply the following to your own `fiber-node/config.yml`, under the `fiber:` section:
+On first start each container copies its template to `config.yml`. Those folders are git-ignored because they hold keys. Apply the following to `fiber-node/config.yml` (the Router), and set `open_channel_auto_accept_min_ckb_funding_amount: 100000000` on Booth A and Booth B too:
 
 ```yaml
 fiber:
   open_channel_auto_accept_min_ckb_funding_amount: 100000000
+  tlc_fee_proportional_millionths: 0
 ```
 
-This one is required. A user's channel offer is 111 CKB, of which 100 CKB is the channel reserve, so the node counts only 11 CKB against its auto-accept minimum. The default minimum is 100 CKB, so without this line the merchant logs `…is less than required auto-accept minimum 10000000000… pending manual acceptance` and never answers. The user's browser node then waits and force-closes the channel. Restart after editing: `docker compose restart fiber-node`.
+Setting `tlc_fee_proportional_millionths: 0` on the Router keeps multi-hop routing fees zero for your booths during the demo (otherwise also set `CHARGING_ROUTING_FEE_BUFFER_SHANNONS=1000000` in `backend/.env`). Restart after editing: `docker compose restart`.
 
-The node listens on `/ip4/0.0.0.0/tcp/8228` for p2p and its log shows a matching `/ws/` address, which browsers need. JSON-RPC is published on `127.0.0.1:8227` only. Fiber refuses a public RPC bind without Biscuit auth, so the node binds to a fixed private address inside the compose network (`172.28.0.10`).
+### 2. Fund the Router & Booths, then open routing channels
 
-### 2. Fund the merchant node
+The Router needs enough testnet CKB to accept user channels (**~200 CKB**) plus open two public outbound channels to Booth A and Booth B (**~150 CKB each**), so fund the Router with **~500 testnet CKB** from the [testnet faucet](https://faucet.nervos.org/) (and give Booth A / Booth B ~100 CKB each for channel opens).
 
-When it accepts a channel the merchant contributes `auto_accept_channel_ckb_funding_amount` (100 CKB by default) from its own wallet, so **it needs testnet CKB of its own, at least about 200 CKB**. Without it every channel fails on the merchant with:
+Run the setup script to print the `ckt1…` addresses, connect peers over Docker LAN, and open public channels from Router → Booth A and Router → Booth B:
 
+```sh
+npm run fiber:setup-routes
 ```
-Failed to fund channel (attempt 1/5): Failed to build CKB tx: balance capacity error: `capacity not enough: `need more capacity, value=100.0``
-```
 
-Find its funding address. The lock script comes from `npm run fiber:info` (`default_funding_lock_script`). To turn it into a `ckt1…` address, call `encodeCkbFullAddress(lockScript, "ckt")` from [backend/src/fiber/channel/fundingAddress.ts](backend/src/fiber/channel/fundingAddress.ts). Send CKB to that address from the [testnet faucet](https://faucet.nervos.org/) and wait for a confirmation (about a minute).
+Wait ~1 minute for the funding transactions to confirm, then copy the printed `backend/.env` lines (`FIBER_MERCHANT_P2P_ADDRESS`, `FIBER_MERCHANT_RPC_URL`, `FIBER_BOOTH_A_RPC_URL`, `FIBER_BOOTH_B_RPC_URL`). Only the Router (`8228`) needs a public `wss` tunnel for phones; Booth A and Booth B talk over local RPC (`8237`, `8247`) and internal Docker LAN.
 
 ### 3. Configure and run the backend
 
@@ -77,15 +81,17 @@ npm ci
 cp .env.example .env
 ```
 
-In `backend/.env` set the merchant address. The backend hands this to every wallet, so it must be an address **the wallet's device can reach**, in `/ws/` or `/wss/` form, with the merchant's peer id at the end:
+In `backend/.env` set the Router's public P2P address and the three node RPC URLs:
 
 ```env
-FIBER_MERCHANT_P2P_ADDRESS=/ip4/127.0.0.1/tcp/8228/ws/p2p/<peer id>
+FIBER_MERCHANT_P2P_ADDRESS=/ip4/127.0.0.1/tcp/8228/ws/p2p/<router peer id>
 FIBER_MERCHANT_RPC_URL=http://127.0.0.1:8227
+FIBER_BOOTH_A_RPC_URL=http://127.0.0.1:8237
+FIBER_BOOTH_B_RPC_URL=http://127.0.0.1:8247
 FIBER_CURRENCY=Fibt
 ```
 
-The peer id is in the node's startup log (`…/tcp/8228/ws/p2p/Qm…`). Leaving `FIBER_MERCHANT_P2P_ADDRESS` empty disables `/api/charging` (it answers `503 CHARGING_NOT_CONFIGURED`). `.env` is read only at startup, so restart the backend after changing it.
+Leaving `FIBER_MERCHANT_P2P_ADDRESS` empty disables `/api/charging` (it answers `503 CHARGING_NOT_CONFIGURED`). `.env` is read only at startup, so restart the backend after changing it. Check `GET /health` to confirm the Router, Booth A, and Booth B are all reachable.
 
 ```sh
 npm run dev

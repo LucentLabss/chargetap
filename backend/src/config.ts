@@ -13,6 +13,14 @@ export interface ChargingMerchantConfig {
   timing: Partial<ChargingServiceTiming>;
 }
 
+export interface ChargingBoothConfig {
+  id: string;
+  label: string;
+  rpcUrl: string;
+  rpcToken?: string;
+  routed: boolean;
+}
+
 export interface AppConfig {
   host: string;
   port: number;
@@ -33,6 +41,8 @@ export interface AppConfig {
   mockSettleDelayMs: number;
   mockFeeShannons: bigint;
   chargingMerchant?: ChargingMerchantConfig | null;
+  chargingBooths?: ChargingBoothConfig[];
+  enableLegacyPortsWorker?: boolean;
 }
 
 function loadDotEnv(envPath: string): void {
@@ -174,12 +184,83 @@ function parseChargingMerchant(): ChargingMerchantConfig | null {
   if (process.env.CHARGING_INVOICE_EXPIRY_SECONDS) {
     timing.invoiceExpirySeconds = parseIntEnv("CHARGING_INVOICE_EXPIRY_SECONDS", 0, 10);
   }
+  if (process.env.CHARGING_ROUTING_FEE_BUFFER_SHANNONS) {
+    timing.routingFeeBufferShannons = parseBigIntEnv("CHARGING_ROUTING_FEE_BUFFER_SHANNONS", 0n);
+  }
   return {
     rpcUrl: process.env.FIBER_MERCHANT_RPC_URL?.trim() || "http://127.0.0.1:8227",
     rpcToken: process.env.FIBER_MERCHANT_RPC_TOKEN?.trim() || undefined,
     peerAddress,
     timing,
   };
+}
+
+interface RawChargingBoothJson {
+  id: string;
+  label?: string;
+  rpcUrl: string;
+  rpcToken?: string;
+  routed?: boolean;
+}
+
+function parseChargingBooths(
+  merchant: ChargingMerchantConfig | null,
+): ChargingBoothConfig[] | undefined {
+  if (!merchant) return undefined;
+
+  const rawJson = process.env.CHARGING_BOOTHS_JSON?.trim();
+  if (rawJson) {
+    const parsed = JSON.parse(rawJson) as RawChargingBoothJson[];
+    if (!Array.isArray(parsed) || parsed.length === 0) {
+      throw new Error("CHARGING_BOOTHS_JSON must be a non-empty JSON array");
+    }
+    return parsed.map((entry, idx) => {
+      if (!entry.id || !entry.rpcUrl) {
+        throw new Error(`CHARGING_BOOTHS_JSON[${idx}] requires 'id' and 'rpcUrl'`);
+      }
+      return {
+        id: entry.id,
+        label: entry.label ?? entry.id,
+        rpcUrl: entry.rpcUrl,
+        ...(entry.rpcToken ? { rpcToken: entry.rpcToken } : {}),
+        routed: entry.routed ?? entry.rpcUrl !== merchant.rpcUrl,
+      };
+    });
+  }
+
+  const boothARpc = process.env.FIBER_BOOTH_A_RPC_URL?.trim();
+  const boothBRpc = process.env.FIBER_BOOTH_B_RPC_URL?.trim();
+  if (!boothARpc && !boothBRpc) {
+    return undefined;
+  }
+
+  const booths: ChargingBoothConfig[] = [];
+  const effectiveBoothARpc = boothARpc || merchant.rpcUrl;
+  booths.push({
+    id: "booth-a",
+    label: process.env.FIBER_BOOTH_A_LABEL?.trim() || "Booth A · Main Campus",
+    rpcUrl: effectiveBoothARpc,
+    ...(process.env.FIBER_BOOTH_A_RPC_TOKEN?.trim()
+      ? { rpcToken: process.env.FIBER_BOOTH_A_RPC_TOKEN.trim() }
+      : effectiveBoothARpc === merchant.rpcUrl && merchant.rpcToken
+        ? { rpcToken: merchant.rpcToken }
+        : {}),
+    routed: effectiveBoothARpc !== merchant.rpcUrl,
+  });
+
+  if (boothBRpc) {
+    booths.push({
+      id: "booth-b",
+      label: process.env.FIBER_BOOTH_B_LABEL?.trim() || "Booth B · Bus Terminal",
+      rpcUrl: boothBRpc,
+      ...(process.env.FIBER_BOOTH_B_RPC_TOKEN?.trim()
+        ? { rpcToken: process.env.FIBER_BOOTH_B_RPC_TOKEN.trim() }
+        : {}),
+      routed: boothBRpc !== merchant.rpcUrl,
+    });
+  }
+
+  return booths;
 }
 
 export function loadConfig(cwd = process.cwd()): AppConfig {
@@ -195,6 +276,12 @@ export function loadConfig(cwd = process.cwd()): AppConfig {
   const portSimulated = parseBoolEnv("PORT_SIMULATED", true);
   const ports = parsePorts(maxFeeShannons, portSimulated);
   const payerRpcUrl = process.env.PAYER_RPC_URL?.trim() || "http://127.0.0.1:8227";
+  const chargingMerchant = parseChargingMerchant();
+  const chargingBooths = parseChargingBooths(chargingMerchant);
+  const enableLegacyPortsWorker = parseBoolEnv(
+    "ENABLE_LEGACY_PORTS_WORKER",
+    chargingMerchant === null,
+  );
 
   if (fiberMode === "live") {
     if (!payerRpcUrl) {
@@ -226,6 +313,8 @@ export function loadConfig(cwd = process.cwd()): AppConfig {
     boostDurationMs: parseIntEnv("BOOST_DURATION_MS", 120_000, 1_000),
     mockSettleDelayMs: parseIntEnv("MOCK_SETTLE_DELAY_MS", 1_500, 0),
     mockFeeShannons: parseBigIntEnv("MOCK_FEE_SHANNONS", 10_000n),
-    chargingMerchant: parseChargingMerchant(),
+    chargingMerchant,
+    ...(chargingBooths ? { chargingBooths } : {}),
+    enableLegacyPortsWorker,
   };
 }

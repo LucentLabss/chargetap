@@ -38,7 +38,7 @@ function createFiberClient(config: ReturnType<typeof loadConfig>): FiberClient {
   });
 }
 
-function main(): void {
+async function main(): Promise<void> {
   const config = loadConfig();
   const db = new ChargeTapDatabase(config.dbPath);
   db.seedPorts(config.ports);
@@ -52,19 +52,24 @@ function main(): void {
     config,
   });
 
-  const chargingService = createMerchantChargingService(config, (failure) =>
-    console.error("[chargetap-backend] Background charging task failed:", failure),
+  const chargingService = createMerchantChargingService(
+    config,
+    (failure) => console.error("[chargetap-backend] Background charging task failed:", failure),
+    db,
   );
   const chargingApi = chargingService ? createChargingApi(chargingService) : null;
 
-  service.startWorker();
+  await chargingService?.restoreTimers();
+  if (config.enableLegacyPortsWorker) {
+    service.startWorker();
+  }
   const server = createHttpServer(service, config, chargingApi);
 
   server.listen(config.port, config.host, () => {
     const address = server.address();
     const port = typeof address === "object" && address ? address.port : config.port;
     console.log(
-      `[chargetap-backend] listening on http://${config.host}:${port} (fiberMode=${config.fiberMode}, charging=${chargingService ? "enabled" : "disabled"}, db=${config.dbPath})`,
+      `[chargetap-backend] listening on http://${config.host}:${port} (fiberMode=${config.fiberMode}, charging=${chargingService ? "enabled" : "disabled"}, legacyWorker=${config.enableLegacyPortsWorker ? "enabled" : "disabled"}, db=${config.dbPath})`,
     );
   });
 
@@ -84,4 +89,7 @@ function main(): void {
   process.on("SIGTERM", () => void shutdown("SIGTERM"));
 }
 
-main();
+main().catch((error) => {
+  console.error("[chargetap-backend] Fatal startup error:", error);
+  process.exit(1);
+});

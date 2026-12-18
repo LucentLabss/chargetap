@@ -2,10 +2,13 @@
   "name": "chargetap",
   "private": true,
   "scripts": {
-    "fiber:start": "docker compose up -d fiber-node",
-    "fiber:stop": "docker compose stop fiber-node",
+    "fiber:start": "docker compose up -d fiber-node fiber-booth-a fiber-booth-b",
+    "fiber:stop": "docker compose stop fiber-node fiber-booth-a fiber-booth-b",
     "fiber:logs": "docker compose logs -f fiber-node",
-    "fiber:status": "docker compose ps fiber-node",
-    "fiber:info": "curl -s -X POST http://127.0.0.1:8227 -H 'content-type: application/json' -d '{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"node_info\",\"params\":[]}'"
+    "fiber:status": "docker compose ps",
+    "fiber:info": "curl -s -X POST http://127.0.0.1:8227 -H 'content-type: application/json' -d '{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"node_info\",\"params\":[]}'",
+    "fiber:info:booth-a": "curl -s -X POST http://127.0.0.1:8237 -H 'content-type: application/json' -d '{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"node_info\",\"params\":[]}'",
+    "fiber:info:booth-b": "curl -s -X POST http://127.0.0.1:8247 -H 'content-type: application/json' -d '{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"node_info\",\"params\":[]}'",
+    "fiber:setup-routes": "node --experimental-strip-types backend/scripts/setup-router-channels.ts"
   }
 }

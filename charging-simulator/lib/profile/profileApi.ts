@@ -2,6 +2,8 @@ import { ACCOUNT_ID_HEADER, ChargingServiceRequestError } from "../wallet-sessio
 
 export type SponsoredSession = {
   sessionId: string;
+  boothId?: string;
+  boothLabel?: string;
   sponsorUsername: string | null;
   mode: "fixed-time" | "continuous" | "tap-to-extend";
   paidUntilEpochMs: number | null;
@@ -10,6 +12,8 @@ export type SponsoredSession = {
 
 export type FriendSession = {
   sessionId: string;
+  boothId?: string;
+  boothLabel?: string;
   beneficiaryUsername: string | null;
   assetId: string;
   mode: "fixed-time" | "continuous" | "tap-to-extend";

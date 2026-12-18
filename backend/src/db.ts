@@ -145,6 +145,10 @@ export class ChargeTapDatabase {
     this.migrate();
   }
 
+  getConnection(): DatabaseSync {
+    return this.db;
+  }
+
   close(): void {
     this.db.close();
   }

@@ -18,8 +18,24 @@ export type WalletAction =
       invoiceAddress: string;
     };
 
+export type ChargingBoothView = {
+  id: string;
+  label: string;
+  routed: boolean;
+};
+
+export type ChargingPaymentReceipt = {
+  paymentHash: string;
+  minutes: number;
+  amount: string;
+  settledAtEpochMs: number;
+  settledAfterStop?: boolean;
+};
+
 export type ChargingSessionView = {
   sessionId: string;
+  boothId: string;
+  boothLabel: string;
   beneficiaryUsername: string | null;
   mode: ChargingMode;
   assetId: string;
@@ -32,6 +48,7 @@ export type ChargingSessionView = {
   channelSpendableBalance: string | null;
   pendingAction: WalletAction | null;
   failureMessage: string | null;
+  payments: ChargingPaymentReceipt[];
 };
 
 export type StartSessionRequest = {
@@ -39,11 +56,14 @@ export type StartSessionRequest = {
   mode: ChargingMode;
   requestedMinutes: number;
   assetId: string;
+  boothId?: string;
   beneficiaryUsername?: string;
 };
 
 export type SponsoredSessionView = {
   sessionId: string;
+  boothId: string;
+  boothLabel: string;
   sponsorUsername: string | null;
   mode: ChargingMode;
   paidUntilEpochMs: number | null;
@@ -52,6 +72,8 @@ export type SponsoredSessionView = {
 
 export type FriendSessionView = {
   sessionId: string;
+  boothId: string;
+  boothLabel: string;
   beneficiaryUsername: string | null;
   assetId: string;
   mode: ChargingMode;

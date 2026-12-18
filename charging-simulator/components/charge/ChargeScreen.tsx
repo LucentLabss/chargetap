@@ -10,6 +10,7 @@ import {
   formatAssetAmount,
   quoteChargingSession,
   type ChannelPhase,
+  type ChargingBoothView,
 } from "@fiber/wallet";
 import { Icon } from "../app-shell/Icon";
 import { Select } from "../select/Select";
@@ -17,6 +18,7 @@ import { ChargingPort, type ChargingMode, type ChargingPortHandle } from "../cha
 import { useFiberNode } from "../../lib/fiber-node/FiberNodeProvider";
 import { upsertChargingHistoryRecord } from "../../lib/history/chargingHistory";
 import { useProfile } from "../../lib/profile/ProfileProvider";
+import { fetchChargingBooths } from "../../lib/wallet-session/chargingServiceApi";
 import { useChargingSession } from "../../lib/wallet-session/ChargingSessionProvider";
 import { INITIAL_CHARGING_SESSION_SNAPSHOT } from "../../lib/wallet-session/walletSessionController";
 
@@ -42,10 +44,29 @@ export function ChargeScreen() {
   const snapshot = rawSnapshot.beneficiaryUsername === null ? rawSnapshot : INITIAL_CHARGING_SESSION_SNAPSHOT;
   const friendSessionActive = rawSnapshot.beneficiaryUsername !== null && (rawSnapshot.paymentPending || (rawSnapshot.paidUntilEpochMs !== null && !rawSnapshot.paidTimeExpired));
   const [session, setSession] = useState(0);
+  const [booths, setBooths] = useState<ChargingBoothView[]>([{ id: "booth-a", label: "Booth A", routed: false }]);
+  const [boothId, setBoothId] = useState("booth-a");
   const [mode, setMode] = useState<ChargingMode>("tap-to-extend");
   const [minutes, setMinutes] = useState(1);
   const [assetId, setAssetId] = useState(CKB_ASSET.id);
   const { sponsoredSessions } = useProfile();
+
+  useEffect(() => {
+    let cancelled = false;
+    const requestedBooth = new URLSearchParams(window.location.search).get("booth");
+    void fetchChargingBooths("/api/charging").then((loaded) => {
+      if (cancelled) return;
+      setBooths(loaded);
+      if (requestedBooth && loaded.some((candidate) => candidate.id === requestedBooth)) {
+        setBoothId(requestedBooth);
+      } else if (loaded[0] && !loaded.some((candidate) => candidate.id === boothId)) {
+        setBoothId(loaded[0].id);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   const sponsored = sponsoredSessions.find((candidate) => candidate.paidUntilEpochMs !== null && candidate.paidUntilEpochMs > Date.now());
 
@@ -87,16 +108,24 @@ export function ChargeScreen() {
       return;
     }
     port.current?.enableAudio();
-    void actions.startSession({ mode, requestedMinutes: minutes, asset });
+    void actions.startSession({ mode, requestedMinutes: minutes, asset, boothId });
   }
 
   function reset() {
     actions.reset();
+    setBoothId(booths[0]?.id ?? "booth-a");
     setMinutes(1);
     setMode("tap-to-extend");
     setAssetId(CKB_ASSET.id);
     setSession((id) => id + 1);
   }
+
+  const activeBoothLabel =
+    snapshot.boothLabel ??
+    sponsored?.boothLabel ??
+    booths.find((candidate) => candidate.id === boothId)?.label ??
+    boothId;
+  const latestPayment = snapshot.payments[snapshot.payments.length - 1] ?? null;
 
   const status = pending ? "Payment pending" : expired ? "Time expired" :
     stopped ? "Stopped · using paid time" : active ? "Payment settled" : "Awaiting payment";
@@ -121,6 +150,12 @@ export function ChargeScreen() {
           <div className="row">
             <h2>New session</h2>
             <button className="link" onClick={reset}><Icon name="reset" />Reset</button>
+          </div>
+          <div className="mode">
+            <span>Booth</span>
+            <Select value={boothId} disabled={sessionInProgress} label="Booth"
+              onChange={setBoothId}
+              options={booths.map(({ id, label }) => ({ value: id, label }))} />
           </div>
           <div className="mode">
             <span>Charging mode</span>
@@ -156,6 +191,10 @@ export function ChargeScreen() {
           {snapshot.failureMessage && <p className="failure" role="alert">{snapshot.failureMessage}</p>}
           <div className="details">
             <div className="row">
+              <span>Booth</span>
+              <strong>{activeBoothLabel}</strong>
+            </div>
+            <div className="row">
               <span>Quote</span>
               <strong>{formatAssetAmount(quote.initialCharge, asset)}</strong>
             </div>
@@ -177,6 +216,14 @@ export function ChargeScreen() {
               <code>paidUntil</code>
               <code>{paidUntil === null ? "null" : new Date(paidUntil).toISOString().slice(11, 19) + " UTC"}</code>
             </div>
+            {latestPayment && (
+              <div className="row">
+                <span>Receipt{snapshot.payments.length > 1 ? ` (${snapshot.payments.length})` : ""}</span>
+                <code title={latestPayment.paymentHash}>
+                  {`${latestPayment.paymentHash.slice(0, 10)}…${latestPayment.paymentHash.slice(-6)}`}
+                </code>
+              </div>
+            )}
           </div>
         </section>
       </div>

@@ -1,7 +1,7 @@
 import { AppError } from "../../types.ts";
 import { FiberNodeRpcError } from "../channel/jsonRpcClient.ts";
 import type { StartSessionRequest } from "../charging/contract.ts";
-import type { ChargingService } from "../charging/chargingService.ts";
+import type { ChargingService, ChargingServiceHealth } from "../charging/chargingService.ts";
 import { normalizeUsername } from "../charging/usernameDirectory.ts";
 import {
   ChargingServiceError,
@@ -26,8 +26,10 @@ export type ChargingApiResponse = {
 
 export type ChargingApi = {
   handle(request: ChargingApiRequest): Promise<ChargingApiResponse | null>;
+  checkHealth(): Promise<ChargingServiceHealth>;
 };
 
+const BOOTHS_PATH = "/api/charging/booths";
 const USERNAME_PATH = "/api/charging/username";
 const USERNAME_LOOKUP_PATTERN = /^\/api\/charging\/usernames\/([^/]+)$/;
 const SPONSORED_PATH = "/api/charging/sponsored";
@@ -61,7 +63,11 @@ export function createChargingApi(chargingService: ChargingService): ChargingApi
   const { usernameDirectory } = chargingService;
   async function route(request: ChargingApiRequest): Promise<ChargingApiResponse | null> {
     const { method, pathname } = request;
+    if (pathname === BOOTHS_PATH && method === "GET") {
+      return { statusCode: 200, body: { booths: chargingService.listBooths() } };
+    }
     const isChargingRoute =
+      pathname === BOOTHS_PATH ||
       SESSIONS_COLLECTION_PATTERN.test(pathname) ||
       SESSION_PATTERN.test(pathname) ||
       SESSION_EXTENSION_PATTERN.test(pathname) ||
@@ -136,5 +142,6 @@ export function createChargingApi(chargingService: ChargingService): ChargingApi
         throw translateFailure(failure);
       }
     },
+    checkHealth: () => chargingService.checkHealth(),
   };
 }

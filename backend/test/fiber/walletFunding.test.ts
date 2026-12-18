@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { CKB_ASSET, RUSD_ASSET } from "../../src/fiber/channel/assets.ts";
 import { encodeCkbFullAddress, resolveNetworkPrefixForInvoiceCurrency } from "../../src/fiber/channel/fundingAddress.ts";
-import { createFiberJsonRpcClient } from "../../src/fiber/channel/jsonRpcClient.ts";
+import { createFiberJsonRpcClient, type FiberJsonRpcClient } from "../../src/fiber/channel/jsonRpcClient.ts";
 import { readOnChainBalance } from "../../src/fiber/channel/onChainBalance.ts";
 import { createWalletNodeGateway } from "../../src/fiber/channel/walletNodeGateway.ts";
 import { startStubFiberRpcServer } from "../support/stubFiberRpcServer.ts";
@@ -51,11 +51,11 @@ test("reads the CKB balance from the indexer", async () => {
 });
 
 test("sums little-endian UDT amounts across cells", async () => {
-  const client = {
+  const client: FiberJsonRpcClient = {
     call: async () => {
       throw new Error("unused");
     },
-    callWithPositionalParameters: async (_method: string, parameters: unknown[]) => {
+    callWithPositionalParameters: (async (_method: string, parameters: unknown[]) => {
       assert.equal(parameters[1], "asc");
       return {
         objects: [
@@ -64,7 +64,7 @@ test("sums little-endian UDT amounts across cells", async () => {
         ],
         last_cursor: "0x",
       };
-    },
+    }) as FiberJsonRpcClient["callWithPositionalParameters"],
   };
   const balance = await readOnChainBalance({ indexerClient: client, lockScript: SECP256K1_LOCK, asset: RUSD_ASSET });
   assert.equal(balance, 100_000_000n + 500_000_000n);

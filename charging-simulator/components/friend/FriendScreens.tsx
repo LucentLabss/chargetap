@@ -2,13 +2,14 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   ACCEPTED_CHARGING_ASSETS,
   CKB_ASSET,
   findChargingAssetById,
   formatAssetAmount,
   quoteChargingSession,
+  type ChargingBoothView,
 } from "@fiber/wallet";
 import { BackLink } from "../app-shell/BackLink";
 import { Icon } from "../app-shell/Icon";
@@ -16,6 +17,7 @@ import type { ChargingMode } from "../charging-port/ChargingPort";
 import { useFiberNode } from "../../lib/fiber-node/FiberNodeProvider";
 import { formatTime } from "../../lib/format";
 import { useProfile } from "../../lib/profile/ProfileProvider";
+import { fetchChargingBooths } from "../../lib/wallet-session/chargingServiceApi";
 import { useChargingSession } from "../../lib/wallet-session/ChargingSessionProvider";
 import { normalizeHandle, UsernameCheckField, useUsernameCheck } from "./UsernameCheckField";
 
@@ -87,10 +89,26 @@ export function NewFriendSessionScreen() {
   const { state, balances } = useFiberNode();
   const { snapshot, actions } = useChargingSession();
   const [friendUsername, setFriendUsername] = useState("");
+  const [booths, setBooths] = useState<ChargingBoothView[]>([{ id: "booth-a", label: "Booth A", routed: false }]);
+  const [boothId, setBoothId] = useState("booth-a");
   const [mode, setMode] = useState<ChargingMode>("tap-to-extend");
   const [minutes, setMinutes] = useState(1);
   const [assetId, setAssetId] = useState(CKB_ASSET.id);
   const check = useUsernameCheck(friendUsername);
+
+  useEffect(() => {
+    let cancelled = false;
+    void fetchChargingBooths("/api/charging").then((loaded) => {
+      if (cancelled) return;
+      setBooths(loaded);
+      if (loaded[0] && !loaded.some((candidate) => candidate.id === boothId)) {
+        setBoothId(loaded[0].id);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   const asset = findChargingAssetById(assetId) ?? CKB_ASSET;
   const quote = quoteChargingSession({ asset, mode, requestedMinutes: minutes });
@@ -107,7 +125,7 @@ export function NewFriendSessionScreen() {
       router.push(`/wallet?asset=${asset.id}&shortfall=${shortfall.toString()}`);
       return;
     }
-    void actions.startSession({ mode, requestedMinutes: minutes, asset, beneficiaryUsername: normalizeHandle(friendUsername) });
+    void actions.startSession({ mode, requestedMinutes: minutes, asset, boothId, beneficiaryUsername: normalizeHandle(friendUsername) });
     router.push("/charge/friend/session");
   }
 
@@ -120,6 +138,12 @@ export function NewFriendSessionScreen() {
       <section className="controls" aria-label="New friend session">
         <div className="row"><h2>New friend session</h2></div>
         <UsernameCheckField value={friendUsername} onChange={setFriendUsername} check={check} />
+        <label className="mode">
+          Booth
+          <select value={boothId} onChange={(event) => setBoothId(event.target.value)}>
+            {booths.map(({ id, label }) => <option key={id} value={id}>{label}</option>)}
+          </select>
+        </label>
         <label className="mode">
           Charging mode
           <select value={mode} onChange={(event) => setMode(event.target.value as ChargingMode)}>
@@ -180,7 +204,9 @@ export function FriendSessionScreen() {
             <h2>{snapshot.beneficiaryUsername ? `@${snapshot.beneficiaryUsername}` : "Your friend"}</h2>
             <span className="badge" role="status">{status}</span>
           </div>
-          <p className="caption">Their charging port turns on while you keep paying. Stop any time.</p>
+          <p className="caption">
+            {snapshot.boothLabel ? `${snapshot.boothLabel} · ` : ""}Their charging port turns on while you keep paying. Stop any time.
+          </p>
           <div className="tiles" style={{ marginTop: 18 }}>
             <div className="tile"><span className="tile-label">Paid time</span><span className="tile-value">{snapshot.paidMinutes} min</span></div>
             <div className="tile"><span className="tile-label">Spent</span><span className="tile-value">{formatAssetAmount(snapshot.totalCharged, asset)}</span></div>

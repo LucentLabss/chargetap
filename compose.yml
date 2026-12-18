@@ -10,7 +10,7 @@ services:
       FIBER_SECRET_KEY_PASSWORD: ${FIBER_SECRET_KEY_PASSWORD:?Set FIBER_SECRET_KEY_PASSWORD in .env}
       RUST_LOG: ${FIBER_LOG_LEVEL:-info}
       RPC_LISTENING_ADDR: 172.28.0.10:8227
-      FIBER_ANNOUNCED_NODE_NAME: chargetap-merchant
+      FIBER_ANNOUNCED_NODE_NAME: chargetap-router
     volumes:
       - ./fiber-node:/fiber
     ports:
@@ -21,6 +21,54 @@ services:
         ipv4_address: 172.28.0.10
     healthcheck:
       test: ["CMD", "fnn-cli", "--url", "http://172.28.0.10:8227", "--no-banner", "info"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+
+  fiber-booth-a:
+    image: nervos/fiber:0.10.1
+    container_name: chargetap-fiber-booth-a
+    restart: unless-stopped
+    user: "${FIBER_UID:-1000}:${FIBER_GID:-1000}"
+    environment:
+      FIBER_SECRET_KEY_PASSWORD: ${FIBER_SECRET_KEY_PASSWORD:?Set FIBER_SECRET_KEY_PASSWORD in .env}
+      RUST_LOG: ${FIBER_LOG_LEVEL:-info}
+      RPC_LISTENING_ADDR: 172.28.0.11:8227
+      FIBER_ANNOUNCED_NODE_NAME: chargetap-booth-a
+    volumes:
+      - ./fiber-booth-a:/fiber
+    ports:
+      - "127.0.0.1:8237:8227"
+    networks:
+      chargetap:
+        ipv4_address: 172.28.0.11
+    healthcheck:
+      test: ["CMD", "fnn-cli", "--url", "http://172.28.0.11:8227", "--no-banner", "info"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+
+  fiber-booth-b:
+    image: nervos/fiber:0.10.1
+    container_name: chargetap-fiber-booth-b
+    restart: unless-stopped
+    user: "${FIBER_UID:-1000}:${FIBER_GID:-1000}"
+    environment:
+      FIBER_SECRET_KEY_PASSWORD: ${FIBER_SECRET_KEY_PASSWORD:?Set FIBER_SECRET_KEY_PASSWORD in .env}
+      RUST_LOG: ${FIBER_LOG_LEVEL:-info}
+      RPC_LISTENING_ADDR: 172.28.0.12:8227
+      FIBER_ANNOUNCED_NODE_NAME: chargetap-booth-b
+    volumes:
+      - ./fiber-booth-b:/fiber
+    ports:
+      - "127.0.0.1:8247:8227"
+    networks:
+      chargetap:
+        ipv4_address: 172.28.0.12
+    healthcheck:
+      test: ["CMD", "fnn-cli", "--url", "http://172.28.0.12:8227", "--no-banner", "info"]
       interval: 15s
       timeout: 5s
       retries: 5
